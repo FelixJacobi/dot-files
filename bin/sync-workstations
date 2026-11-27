@@ -292,6 +292,10 @@ configure_nm_openvpn_resolved() {
   log "$host" "Updating & installing NM-openvpn-update-systemd-resolved and NM-dnr-dot"
   run_user "$host" "yes" "
     set -e
+    uid=\$(id -u)
+    if [ -S \"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" ] && SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" ssh-add -l >/dev/null 2>&1; then
+      export SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\"
+    fi
     mkdir -p \"${rhome}/git/sysadmin\"
     for repo_name in NM-openvpn-update-systemd-resolved NM-dnr-dot; do
       repo=\"${rhome}/git/sysadmin/\${repo_name}\"
@@ -989,6 +993,10 @@ configure_engram() {
   log "$host" "Setting up ~/.engram repository over IPv4 and importing sync chunks"
   run_user "$host" "yes" "
     set -e
+    uid=\$(id -u)
+    if [ -S \"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" ] && SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" ssh-add -l >/dev/null 2>&1; then
+      export SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\"
+    fi
     if [ ! -d \"${rhome}/.engram/.git\" ]; then
       tmp_eng=\$(mktemp -d)
       GIT_SSH_COMMAND='ssh -4' git clone git@git.jacobi-bs.de:ai/dot-engram.git \"\$tmp_eng\"

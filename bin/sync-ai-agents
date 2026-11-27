@@ -184,6 +184,10 @@ for host in "${TARGETS[@]}"; do
   log "$host" "Syncing ~/.engram repository over IPv4 and importing memory chunks"
   run_user "$host" "yes" "
     set -e
+    uid=\$(id -u)
+    if [ -S \"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" ] && SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" ssh-add -l >/dev/null 2>&1; then
+      export SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\"
+    fi
     if [ ! -d \"${rhome}/.engram/.git\" ]; then
       tmp_eng=\$(mktemp -d)
       GIT_SSH_COMMAND='ssh -4' git clone git@git.jacobi-bs.de:ai/dot-engram.git \"\$tmp_eng\"
