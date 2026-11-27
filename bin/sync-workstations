@@ -3,10 +3,10 @@
 # sync-workstations
 # Idempotent setup, workaround, & synchronization script across Felix Jacobi's
 # workstations:
-#   - localhost (felix.iserv.iserv.eu)
-#   - posh-wlan.jacobi-bs.de
-#   - sporty-wlan.jacobi-bs.de
-#   - scary.jacobi-bs.de
+#   - arbeit: felix.iserv.iserv.eu     (override via SYNC_WORKSTATION_ARBEIT_HOST)
+#   - posh:   posh-wlan.jacobi-bs.de   (override via SYNC_WORKSTATION_POSH_HOST)
+#   - sporty: sporty-wlan.jacobi-bs.de (override via SYNC_WORKSTATION_SPORTY_HOST)
+#   - scary:  scary.jacobi-bs.de       (override via SYNC_WORKSTATION_SCARY_HOST)
 #
 # Performs all fixes, workarounds, and synchronizations executed in the session:
 #   1. Clear stale SSH ControlMaster sockets & enforce `-o ClearAllForwardings=yes`
@@ -52,16 +52,30 @@
 #
 # Usage:
 #   ~/bin/sync-workstations [host...]
-#   If no hosts are given, runs on: localhost posh-wlan.jacobi-bs.de sporty-wlan.jacobi-bs.de scary.jacobi-bs.de
+#   If no hosts are given, runs on:
+#     $SYNC_WORKSTATION_ARBEIT_HOST (default: felix.iserv.iserv.eu)
+#     $SYNC_WORKSTATION_POSH_HOST   (default: posh-wlan.jacobi-bs.de)
+#     $SYNC_WORKSTATION_SPORTY_HOST (default: sporty-wlan.jacobi-bs.de)
+#     $SYNC_WORKSTATION_SCARY_HOST  (default: scary.jacobi-bs.de)
 # ==============================================================================
 
 set -euo pipefail
 
+: "${SYNC_WORKSTATION_ARBEIT_HOST:=felix.iserv.iserv.eu}"
+: "${SYNC_WORKSTATION_POSH_HOST:=posh-wlan.jacobi-bs.de}"
+: "${SYNC_WORKSTATION_SPORTY_HOST:=sporty-wlan.jacobi-bs.de}"
+: "${SYNC_WORKSTATION_SCARY_HOST:=scary.jacobi-bs.de}"
+
+export SYNC_WORKSTATION_ARBEIT_HOST
+export SYNC_WORKSTATION_POSH_HOST
+export SYNC_WORKSTATION_SPORTY_HOST
+export SYNC_WORKSTATION_SCARY_HOST
+
 DEFAULT_HOSTS=(
-  "localhost"
-  "posh-wlan.jacobi-bs.de"
-  "sporty-wlan.jacobi-bs.de"
-  "scary.jacobi-bs.de"
+  "$SYNC_WORKSTATION_ARBEIT_HOST"
+  "$SYNC_WORKSTATION_POSH_HOST"
+  "$SYNC_WORKSTATION_SPORTY_HOST"
+  "$SYNC_WORKSTATION_SCARY_HOST"
 )
 
 if [ "$#" -gt 0 ]; then
@@ -70,9 +84,38 @@ else
   TARGETS=("${DEFAULT_HOSTS[@]}")
 fi
 
-SRC_HOME="/home/felix.jacobi"
+SRC_HOME="$HOME"
+LOCAL_FQDN="$(hostname -f 2>/dev/null || hostname)"
+LOCAL_SHORT="$(hostname -s 2>/dev/null || hostname)"
 STSBL_KEY_URL="https://repository.stsbl.de/download/linux_signingkey.pub"
 STSBL_KEY_SHA512="544e7f008fb0fb2a85a00d4d5e6b7ff1c64eb065181962bc46491439b9c08931230ba2f69886e01ecbb4b17b6d5da417c4f2c4847d78b6d0f705bcbd0539c3f0"
+
+is_local_host() {
+  local host="$1"
+  local h_short="${host%%.*}"
+  h_short="${h_short%-wlan}"
+  local l_short="${LOCAL_SHORT%-wlan}"
+  if [ "$host" = "localhost" ] || [ "$host" = "$LOCAL_FQDN" ] || [ "$host" = "$LOCAL_SHORT" ] || [ "$h_short" = "$l_short" ]; then
+    return 0
+  fi
+  if [ "$l_short" = "felix" ] && { [ "$host" = "$SYNC_WORKSTATION_ARBEIT_HOST" ] || [ "$host" = "felix.iserv.iserv.eu" ] || [ "$host" = "workstation.felix.mein-iserv.de" ] || [ "$host" = "arbeit" ]; }; then
+    return 0
+  fi
+  return 1
+}
+
+is_iserv_office_workstation() {
+  local host="$1"
+  case "$host" in
+    "$SYNC_WORKSTATION_ARBEIT_HOST"|felix.iserv.iserv.eu|workstation.felix.mein-iserv.de|felix|arbeit)
+      return 0
+      ;;
+    localhost)
+      [ "$LOCAL_FQDN" = "felix.iserv.iserv.eu" ] && return 0
+      ;;
+  esac
+  return 1
+}
 
 log() {
   printf '\n\033[1;34m==> [%s] %s\033[0m\n' "$1" "$2"
@@ -100,7 +143,7 @@ ssh_opts_for_host() {
   local need_agent="${2:-no}"
   local opts=("-o" "ConnectTimeout=8" "-o" "ClearAllForwardings=yes")
   case "$host" in
-    posh*|sporty*)
+    "$SYNC_WORKSTATION_POSH_HOST"|"$SYNC_WORKSTATION_SPORTY_HOST"|posh*|sporty*)
       opts=("-4" "${opts[@]}")
       ;;
   esac
@@ -116,10 +159,10 @@ run_user() {
   local host="$1"
   local need_agent="$2"
   shift 2
-  if [ "$host" = "localhost" ]; then
+  if is_local_host "$host"; then
     bash -c "$*"
   else
-    # shellcheck disable=SC2046
+    # shellcheck disable=SC2046,SC2029
     ssh $(ssh_opts_for_host "$host" "$need_agent") "$host" "$*"
   fi
 }
@@ -127,17 +170,18 @@ run_user() {
 run_root() {
   local host="$1"
   shift
-  if [ "$host" = "localhost" ]; then
+  if is_local_host "$host"; then
+    # shellcheck disable=SC2029
     ssh -o ConnectTimeout=8 -o ClearAllForwardings=yes root@localhost "$*"
   else
-    # shellcheck disable=SC2046
+    # shellcheck disable=SC2046,SC2029
     ssh $(ssh_opts_for_host "$host" "no") "root@$host" "$*"
   fi
 }
 
 check_host_reachable() {
   local host="$1"
-  if [ "$host" = "localhost" ]; then
+  if is_local_host "$host"; then
     return 0
   fi
   # shellcheck disable=SC2046
@@ -153,7 +197,7 @@ check_host_reachable() {
 check_home_unlocked() {
   local host="$1"
   local rhome="$2"
-  if [ "$host" = "localhost" ]; then
+  if is_local_host "$host"; then
     return 0
   fi
   run_user "$host" "no" "
@@ -168,7 +212,7 @@ check_home_unlocked() {
 # ------------------------------------------------------------------------------
 sync_local_knowledge_to_repo() {
   if [ -x "$SRC_HOME/bin/capture-ai-knowledge" ]; then
-    log "localhost" "Running capture-ai-knowledge to sync local AI skills and Codex memories into KB"
+    log "$LOCAL_FQDN" "Running capture-ai-knowledge to sync local AI skills and Codex memories into KB"
     "$SRC_HOME/bin/capture-ai-knowledge"
   fi
 }
@@ -181,7 +225,7 @@ sync_local_knowledge_to_repo() {
 configure_power_settings() {
   local host="$1"
   case "$host" in
-    posh*)
+    "$SYNC_WORKSTATION_POSH_HOST"|posh*)
       log "$host" "Masking systemd sleep targets and disabling GNOME automatic suspend (AC & battery)"
       run_root "$host" "systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target"
       run_user "$host" "no" "dbus-run-session -- bash -c \"
@@ -192,7 +236,7 @@ configure_power_settings() {
       \""
       run_root "$host" "su - Debian-gdm -s /bin/sh -c 'dbus-run-session -- gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type \"nothing\" && dbus-run-session -- gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 0 && dbus-run-session -- gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type \"nothing\" && dbus-run-session -- gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout 0' 2>/dev/null || true"
       ;;
-    scary*)
+    "$SYNC_WORKSTATION_SCARY_HOST"|scary*)
       log "$host" "Disabling standby on AC power for felix and Debian-gdm"
       run_user "$host" "no" "dbus-run-session -- bash -c \"
         gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'
@@ -213,6 +257,7 @@ configure_power_settings() {
 configure_i915_grub() {
   local host="$1"
   log "$host" "Ensuring i915.enable_psr=0 i915.enable_dc=0 i915.enable_fbc=0 in /etc/default/grub"
+  # shellcheck disable=SC2016
   run_root "$host" '
     set -e
     if ! lspci -nnk 2>/dev/null | grep -qi "i915"; then
@@ -236,32 +281,349 @@ configure_i915_grub() {
 }
 
 # ------------------------------------------------------------------------------
-# Step 3: NM-openvpn-update-systemd-resolved (openvpn_dns_chk fix + make install)
+# Step 3: NM-openvpn-update-systemd-resolved & NM-dnr-dot (99-dnr-dot)
 #   Workaround: Pull over IPv4 (`GIT_SSH_COMMAND='ssh -4'`) and run `make install`,
 #   plus directly patch `/usr/local/lib/NetworkManager/openvpn_dns_chk` in case
-#   the git checkout is missing.
+#   the git checkout is missing. Also deploy and synthetically trigger `99-dnr-dot`.
 # ------------------------------------------------------------------------------
 configure_nm_openvpn_resolved() {
   local host="$1"
   local rhome="$2"
-  log "$host" "Updating & installing NM-openvpn-update-systemd-resolved"
+  log "$host" "Updating & installing NM-openvpn-update-systemd-resolved and NM-dnr-dot"
   run_user "$host" "yes" "
     set -e
-    repo=\"${rhome}/git/sysadmin/NM-openvpn-update-systemd-resolved\"
-    if [ -d \"\$repo/.git\" ]; then
-      GIT_SSH_COMMAND='ssh -4' git -C \"\$repo\" pull --ff-only || true
-    fi
+    mkdir -p \"${rhome}/git/sysadmin\"
+    for repo_name in NM-openvpn-update-systemd-resolved NM-dnr-dot; do
+      repo=\"${rhome}/git/sysadmin/\${repo_name}\"
+      if [ -d \"\$repo/.git\" ]; then
+        GIT_SSH_COMMAND='ssh -4' git -C \"\$repo\" pull --ff-only || true
+      else
+        GIT_SSH_COMMAND='ssh -4' git -C \"${rhome}/git/sysadmin\" clone \"git@git.jacobi-bs.de:sysadmin/\${repo_name}.git\" || true
+      fi
+    done
   "
+  if ! is_local_host "$host" && [ -d "$SRC_HOME/git/sysadmin/NM-dnr-dot" ]; then
+    local ssh_cmd
+    ssh_cmd="ssh $(ssh_opts_for_host "$host" "no")"
+    rsync -az --delete -e "$ssh_cmd" \
+      "$SRC_HOME/git/sysadmin/NM-dnr-dot/" \
+      "$host:${rhome}/git/sysadmin/NM-dnr-dot/" || true
+  fi
   run_root "$host" "
     set -e
-    repo=\"${rhome}/git/sysadmin/NM-openvpn-update-systemd-resolved\"
-    if [ -d \"\$repo\" ]; then
-      make -C \"\$repo\" install
+    repo_vpn=\"${rhome}/git/sysadmin/NM-openvpn-update-systemd-resolved\"
+    if [ -d \"\$repo_vpn\" ]; then
+      make -C \"\$repo_vpn\" install
     fi
     if [ -f /usr/local/lib/NetworkManager/openvpn_dns_chk ]; then
       sed -i 's/\\\\s+Current DNS Server:\\\\s+/^\\\\s*Current DNS Server:\\\\s+/' /usr/local/lib/NetworkManager/openvpn_dns_chk
     fi
+    repo_dnr=\"${rhome}/git/sysadmin/NM-dnr-dot\"
+    if [ -d \"\$repo_dnr\" ]; then
+      make -C \"\$repo_dnr\" install
+      for iface in \$(resolvectl dns 2>/dev/null | sed -nE 's/^Link [0-9]+ \\(([^)]+)\\): .+/\\1/p'); do
+        /etc/NetworkManager/dispatcher.d/99-dnr-dot \"\$iface\" up || true
+      done
+    fi
   "
+}
+
+# ------------------------------------------------------------------------------
+# Step 3b: Workstation System Configurations, APT Repositories, Packages & Flatpaks
+#   Unifies all system configs, repositories, packages, and Flatpaks across
+#   felix.iserv.iserv.eu, posh, sporty, and scary.
+# ------------------------------------------------------------------------------
+configure_workstation_unification() {
+  local host="$1"
+  local ruser="$2"
+  local rhome="$3"
+  local is_office_host="no"
+  if is_iserv_office_workstation "$host"; then
+    is_office_host="yes"
+  fi
+  log "$host" "Unifying system configurations, APT repositories, packages, and Flatpaks"
+
+  # Sync /usr/local/bin/composer, ~/bin/symfony, and ~/bin/phive everywhere; remove obsolete ~/bin binaries
+  if ! is_local_host "$host" && [ -x /usr/local/bin/composer ]; then
+    # shellcheck disable=SC2046
+    scp $(ssh_opts_for_host "$host" "no") /usr/local/bin/composer "root@$host:/usr/local/bin/composer" >/dev/null || true
+    run_root "$host" "chmod 755 /usr/local/bin/composer" || true
+  fi
+  if ! is_local_host "$host" && [ -x "$SRC_HOME/bin/symfony" ]; then
+    # shellcheck disable=SC2046
+    scp $(ssh_opts_for_host "$host" "no") "$SRC_HOME/bin/symfony" "$host:${rhome}/bin/symfony" >/dev/null || true
+  fi
+  if ! is_local_host "$host" && [ -x "$SRC_HOME/bin/phive" ]; then
+    # shellcheck disable=SC2046
+    scp $(ssh_opts_for_host "$host" "no") "$SRC_HOME/bin/phive" "$host:${rhome}/bin/phive" >/dev/null || true
+  fi
+  run_user "$host" "yes" "
+    if [ -d \"${rhome}/git/dot-files/.git\" ]; then
+      GIT_SSH_COMMAND='ssh -4' git -C \"${rhome}/git/dot-files\" pull --ff-only || true
+    fi
+    if [ -d \"${rhome}/git/magic-v3-autoloader/.git\" ]; then
+      git -C \"${rhome}/git/magic-v3-autoloader\" pull --ff-only || true
+    else
+      git -C \"${rhome}/git\" clone git@git.iserv.eu:felix.jacobi/magic-v3-autoloader.git || true
+    fi
+    if [ -d \"${rhome}/git/magic-v3-autoloader\" ]; then
+      make -C \"${rhome}/git/magic-v3-autoloader\" install PREFIX=\"${rhome}\" >/dev/null 2>&1 || true
+    fi
+  " || true
+  run_user "$host" "no" "
+    mkdir -p \"${rhome}/bin\" \"${rhome}/bin/.phive\"
+    rm -f \"${rhome}/bin/composer\" \"${rhome}/bin/cotor\" \"${rhome}/bin/vv-viewer\" \"${rhome}/bin/__symfony__bak\" \
+      \"${rhome}/bin/keep-a-changelog\" \"${rhome}/bin/iservdevrector\" \"${rhome}/bin/iservdevphpcsfixer\" \"${rhome}/bin/argocd\" \
+      \"${rhome}/bin/passbolt\" \"${rhome}/bin/passbolt-browser-host\" \"${rhome}/bin/passbolt.before-native-credentials\" \
+      \"${rhome}/bin/git-credential-passbolt\" \"${rhome}/bin/docker-credential-passbolt\" \
+      \"${rhome}/bin/hcloud\" \"${rhome}/bin/hcloud.before-token-command\"
+    if [ -x \"${rhome}/git/iserv/lib/skeleton/bin/iservlibrelease\" ]; then
+      ln -sfn \"${rhome}/git/iserv/lib/skeleton/bin/iservlibrelease\" \"${rhome}/bin/iservlibrelease\"
+    fi
+    if [ -d \"${rhome}/git/dot-files/bin\" ]; then
+      for f in \"${rhome}/git/dot-files/bin/\"*; do
+        [ -f \"\$f\" ] || continue
+        ln -sfn \"\$f\" \"${rhome}/bin/\$(basename \"\$f\")\"
+      done
+      if [ -f \"${rhome}/git/dot-files/bin/.phive/phars.xml\" ]; then
+        ln -sfn \"${rhome}/git/dot-files/bin/.phive/phars.xml\" \"${rhome}/bin/.phive/phars.xml\"
+      fi
+    fi
+    if [ ! -x \"${rhome}/bin/symfony\" ]; then
+      curl -fsSL https://get.symfony.com/cli/installer | bash -s -- --install-dir=\"${rhome}/bin\" >/dev/null 2>&1 || true
+    fi
+    chmod 755 \"${rhome}/bin/symfony\" 2>/dev/null || true
+    \"${rhome}/bin/symfony\" self-update -y >/dev/null 2>&1 || true
+    rm -f \"${rhome}/bin/__symfony__bak\"
+
+    if [ ! -x \"${rhome}/bin/phive\" ] && [ -x \"${rhome}/bin/install-phive\" ]; then
+      (cd /tmp && \"${rhome}/bin/install-phive\") >/dev/null 2>&1 || true
+    fi
+    if [ -x \"${rhome}/bin/phive\" ]; then
+      chmod 755 \"${rhome}/bin/phive\"
+      if ! \"${rhome}/bin/phive\" self-update >/dev/null 2>&1; then
+        rm -rf \"${rhome}/.phive/http-cache\"
+        \"${rhome}/bin/phive\" self-update >/dev/null 2>&1 || true
+      fi
+      if [ -f \"${rhome}/bin/.phive/phars.xml\" ]; then
+        (cd \"${rhome}/bin\" && \"${rhome}/bin/phive\" update >/dev/null 2>&1) || true
+      fi
+    fi
+  " || true
+
+  run_root "$host" "
+    set -e
+    while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || pgrep -f unattended-upgr >/dev/null 2>&1; do
+      sleep 2
+    done
+
+    # 1. Remove accidental nested duplicate directories & obsolete files
+    rm -rf /etc/exim4/exim4 /etc/ssh/ssh /etc/systemd/resolved.conf.d/nameservers.conf /etc/ssh/ssh_import_id /etc/sysctl.conf
+    rmdir --ignore-fail-on-non-empty /etc/systemd/resolved.conf.d 2>/dev/null || true
+
+    # 2. Dropbear initramfs IFDOWN=\"*\"
+    if [ -f /etc/dropbear/initramfs/dropbear.conf ]; then
+      if ! grep -Eq '^IFDOWN=\"\\*\"' /etc/dropbear/initramfs/dropbear.conf; then
+        if grep -Eq '^#?IFDOWN=' /etc/dropbear/initramfs/dropbear.conf; then
+          sed -i -E 's/^#?IFDOWN=.*/IFDOWN=\"*\"/' /etc/dropbear/initramfs/dropbear.conf
+        else
+          echo 'IFDOWN=\"*\"' >> /etc/dropbear/initramfs/dropbear.conf
+        fi
+        update-initramfs -u || true
+      fi
+    fi
+
+    # 3. fwupd AutomaticReports=true
+    for f in /etc/fwupd/remotes.d/lvfs.conf /etc/fwupd/remotes.d/lvfs-testing.conf; do
+      if [ -f \"\$f\" ]; then
+        sed -i 's/^AutomaticReports=false/AutomaticReports=true/' \"\$f\"
+      fi
+    done
+
+    # 4. libvirtd.conf default polkit/unix socket auth (no auth_unix_rw=\"none\" override)
+    if [ -f /etc/libvirt/libvirtd.conf ] && grep -Eq '^auth_unix_(ro|rw)\\s*=\\s*\"none\"' /etc/libvirt/libvirtd.conf; then
+      sed -i -E 's/^(auth_unix_(ro|rw)\\s*=\\s*\"none\")/#\\1/' /etc/libvirt/libvirtd.conf
+      systemctl reload-or-restart libvirtd 2>/dev/null || true
+    fi
+
+    # 5. /etc/fuse.conf user_allow_other
+    if [ -f /etc/fuse.conf ]; then
+      sed -i 's/^#\\s*user_allow_other/user_allow_other/' /etc/fuse.conf
+    fi
+
+    # 6. /etc/adduser.conf (allow dots in usernames) & /etc/zsh/zprofile (source /etc/profile)
+    if [ -f /etc/adduser.conf ] && ! grep -Eq '^NAME_REGEX=' /etc/adduser.conf; then
+      echo 'NAME_REGEX=\"^[a-zA-Z][a-zA-Z0-9_\\-\\.]*\\\$?\$\"' >> /etc/adduser.conf
+    fi
+    if [ -f /etc/zsh/zprofile ] && ! grep -Eq '^\\. /etc/profile' /etc/zsh/zprofile; then
+      printf '\n. /etc/profile\n' >> /etc/zsh/zprofile
+    fi
+
+    # 7. Persistent journald, sshd StreamLocalBindUnlink, ReinerSCT udev rule, Thunderbird AppArmor, sysctl
+    mkdir -p /etc/systemd/journald.conf.d
+    printf '[Journal]\nStorage=persistent\n' > /etc/systemd/journald.conf.d/persistent.conf
+
+    mkdir -p /etc/ssh/sshd_config.d
+    if [ ! -f /etc/ssh/sshd_config.d/local.conf ]; then
+      printf 'StreamLocalBindUnlink yes\n\nAllowGroups root %s\n' '${ruser}' > /etc/ssh/sshd_config.d/local.conf
+      systemctl reload ssh 2>/dev/null || true
+    fi
+
+    cat << 'EOF' > /etc/udev/rules.d/99-reinersct-freerdp.rules
+# Reiner SCT cyberJack RFID basis contactless
+SUBSYSTEM==\"usb\", ATTR{idVendor}==\"0c4b\", ATTR{idProduct}==\"9102\", mode=\"0666\", group=\"plugdev\"
+SUBSYSTEMS==\"usb\", ATTRS{idVendor}==\"0c4b\", ATTRS{idProduct}==\"9102\", mode=\"0666\", group=\"plugdev\"
+
+# Erweiterte Freigabe für FreeRDP USB-Hub-Schnittstellen
+ENV{ID_VENDOR_ID}==\"0c4b\", ENV{ID_MODEL_ID}==\"9102\", MODE=\"0666\", GROUP=\"plugdev\"
+EOF
+    udevadm control --reload-rules 2>/dev/null || true
+
+    if [ -e /etc/apparmor.d/disable/usr.bin.thunderbird ]; then
+      rm -f /etc/apparmor.d/disable/usr.bin.thunderbird
+      apparmor_parser -r /etc/apparmor.d/usr.bin.thunderbird 2>/dev/null || true
+    fi
+
+    cat << 'EOF' > /etc/sysctl.d/arp-ignore.conf
+net.ipv4.conf.all.arp_announce = 1
+net.ipv4.conf.default.arp_announce = 1
+net.ipv4.conf.all.arp_ignore = 1
+net.ipv4.conf.default.arp_ignore = 1
+EOF
+    echo 'fs.inotify.max_user_watches = 524288' > /etc/sysctl.d/inotify.conf
+    sysctl --system >/dev/null 2>&1 || true
+
+    # 8. Exim4 smarthost TLS configuration
+    if [ -f /etc/exim4/conf.d/transport/30_exim4-config_remote_smtp_smarthost ]; then
+      if ! grep -q 'group = ssl-cert' /etc/exim4/conf.d/transport/30_exim4-config_remote_smtp_smarthost; then
+        sed -i '/tls_privatekey = REMOTE_SMTP_SMARTHOST_PRIVATEKEY/a group = ssl-cert' /etc/exim4/conf.d/transport/30_exim4-config_remote_smtp_smarthost
+      fi
+      if [ '${is_office_host}' = 'yes' ]; then
+        cat << 'EOF' > /etc/exim4/conf.d/main/00_local_smarthost_tls
+REMOTE_SMTP_SMARTHOST_TLS_CERTIFICATE = /etc/ssl/certs/workstation.felix.mein-iserv.de.crt
+REMOTE_SMTP_SMARTHOST_PRIVATEKEY = /etc/ssl/private/workstation.felix.mein-iserv.de.key
+REMOTE_SMTP_SMARTHOST_TLS_VERIFY_CERTIFICATES = /usr/share/iserv/security/ssl/relay/ca.relay.iserv.eu.crt
+REMOTE_SMTP_SMARTHOST_HOSTS_REQUIRE_TLS = *
+REMOTE_SMTP_SMARTHOST_TLS_VERIFY_HOSTS = *
+EOF
+        sed -i \"s/^dc_smarthost=.*/dc_smarthost='\\\"relay1.iserv.eu::587 : relay2.iserv.eu::587 : relay3.iserv.eu::587 : relay1.iserv.eu::25 : relay2.iserv.eu::25 : relay3.iserv.eu::25 : relay1.iserv.eu::80 : relay2.iserv.eu::80 : relay3.iserv.eu::80\\\"'/\" /etc/exim4/update-exim4.conf.conf
+        sed -i \"s/^dc_readhost=.*/dc_readhost='workstation.felix.mein-iserv.de'/\" /etc/exim4/update-exim4.conf.conf
+        sed -i \"s/^dc_hide_mailname=.*/dc_hide_mailname='true'/\" /etc/exim4/update-exim4.conf.conf
+        sed -i 's/^root:.*/root: felix.jacobi@iserv.eu/' /etc/aliases
+        newaliases 2>/dev/null || true
+      else
+        cat << 'EOF' > /etc/exim4/conf.d/main/00_local_smarthost_tls
+REMOTE_SMTP_SMARTHOST_TLS_CERTIFICATE = /etc/ssl/certs/iserv-client.crt
+REMOTE_SMTP_SMARTHOST_PRIVATEKEY = /etc/ssl/private/iserv-client.key
+REMOTE_SMTP_SMARTHOST_HOSTS_REQUIRE_TLS = *
+REMOTE_SMTP_SMARTHOST_TLS_VERIFY_HOSTS = *
+EOF
+      fi
+      sed -i \"s/dc_use_split_config='false'/dc_use_split_config='true'/\" /etc/exim4/update-exim4.conf.conf
+      update-exim4.conf 2>/dev/null || true
+      systemctl reload-or-restart exim4 2>/dev/null || true
+    fi
+
+    # 9. APT Sources & Preferences (IServ, STSBL, Mozilla, Haspr, Google Chrome cleanup)
+    rm -f /etc/apt/sources.list.d/google-chrome.list /etc/apt/trusted.gpg.d/google-chrome.gpg /etc/apt/sources.list.d/iserv_non-free.list /etc/apt/sources.list.d/haspr.list
+    . /etc/os-release
+    suite_prefix=\"\${VERSION_CODENAME:-trixie}\"
+    cat << EOF > /etc/apt/sources.list.d/iserv.list
+deb [signed-by=/usr/share/iserv/security/apt-keys/iserv.gpg] https://update.iserv.eu/debian/ \${suite_prefix}-unstable main contrib
+deb [signed-by=/usr/share/iserv/security/apt-keys/iserv.gpg] https://update.iserv.eu/debian/ unstable main
+deb [signed-by=/usr/share/iserv/security/apt-keys/iserv.gpg] https://cert.update.iserv.eu/debian/ \${suite_prefix}-unstable non-free
+deb [signed-by=/usr/share/iserv/security/apt-keys/iserv.gpg] https://cert.update.iserv.eu/debian/ unstable non-free
+EOF
+    cat << EOF > /etc/apt/sources.list.d/stsbl.list
+deb https://repository.stsbl.de/debian unstable main
+deb https://repository.stsbl.de/debian unstable non-free
+deb https://repository.stsbl.de/debian \${suite_prefix}-unstable main
+deb https://repository.stsbl.de/debian \${suite_prefix}-unstable non-free
+EOF
+    cat << 'EOF' > /etc/apt/preferences.d/iserv
+Package: iserv-client
+Pin: origin update.iserv.eu
+Pin-Priority: 501
+
+Package: *
+Pin: origin update.iserv.eu
+Pin-Priority: 400
+EOF
+    mkdir -p -m 0755 /etc/apt/keyrings
+    if [ ! -f /etc/apt/keyrings/packages.mozilla.org.asc ]; then
+      curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg -o /etc/apt/keyrings/packages.mozilla.org.asc || true
+    fi
+    echo 'deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.asc] https://packages.mozilla.org/apt mozilla main' > /etc/apt/sources.list.d/mozilla.list
+    printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' > /etc/apt/preferences.d/mozilla
+
+    curl -fsSL https://package.haspr.dev/haspr-archive-keyring.gpg -o /etc/apt/keyrings/haspr-archive-keyring.gpg
+    chmod 0644 /etc/apt/keyrings/haspr-archive-keyring.gpg
+    cat << 'EOF' > /etc/apt/sources.list.d/haspr.sources
+Types: deb
+URIs: https://package.haspr.dev
+Suites: stable
+Components: main
+Signed-By: /etc/apt/keyrings/haspr-archive-keyring.gpg
+EOF
+    chmod 0644 /etc/apt/sources.list.d/haspr.sources
+
+    dpkg --add-architecture i386
+    apt-get update -qq || true
+
+    # 10. Unattended upgrades
+    NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y -qq unattended-upgrades
+    printf 'APT::Periodic::Update-Package-Lists \"1\";\nAPT::Periodic::Unattended-Upgrade \"1\";\n' > /etc/apt/apt.conf.d/20auto-upgrades
+
+    # 11. Docker CE from IServ repo + daemon.json
+    mkdir -p /etc/docker
+    echo '{\"bip\": \"198.18.0.1/24\"}' > /etc/docker/daemon.json
+    NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get remove -y docker-buildx docker-compose docker.io docker-cli containerd runc 2>/dev/null || true
+    NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras
+    usermod -aG docker '${ruser}' 2>/dev/null || true
+
+    # 12. Migrate firefox-esr -> firefox & go-passbolt-cli -> haspr, remove duplicate APT ausweisapp2
+    NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get remove -y firefox-esr firefox-esr-l10n-de go-passbolt-cli ausweisapp2 ausweisapp 2>/dev/null || true
+    NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y -qq firefox firefox-l10n-de haspr retext
+
+    # 13. Install unified workstation package baseline
+    NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+      chromium filezilla gimp gparted endeavour gnome-screenshot gedit nextcloud-desktop mutt tigervnc-viewer yubikey-manager yubioath-desktop wl-clipboard xdotool xterm \
+      iserv-clientutils network-manager-l2tp network-manager-l2tp-gnome network-manager-vpnc network-manager-vpnc-gnome network-manager-openvpn network-manager-openvpn-gnome \
+      nmap net-tools netcat-openbsd radvdump sipcalc speedtest-cli sshfs websocat rsyslog debsums debconf-utils command-not-found imagemagick smbclient \
+      virt-manager qemu-system-x86 swtpm thin-provisioning-tools dkms php-fpm php-json php-readline sqlite3 graphviz vim-addon-manager \
+      displaylink-driver evdi-dkms smartmontools ethtool gh ncdu socat swaks arch-install-scripts \
+      php-amqp php-bcmath php-gd php-pcov php-pgsql php-phpdbg php-sqlite3 php-xdebug php-zip dh-python python3-all python3-pip \
+      vlc pavucontrol ffmpeg doq-client tofrodos calc umbrello bison flex gcc-multilib intltool subversion texinfo ruby-debian ruby-erubis onedrive postgresql \
+      hcloud-cli fido2-tools tcpdump tshark wireshark mtr-tiny dhcpdump lldpd nload ndisc6 vlan bridge-utils cadaver httpie sshpass reptyr xxd datamash dislocker davfs2 lsscsi \
+      dconf-editor eog inkscape pdfsam rofi simplescreenrecorder transmission-gtk menulibre redshift cheese wlr-randr adb \
+      stsbl-iserv-devtools cotor mercurial gdb gdbserver musl-tools sbsigntool dh-dkms dh-exec shellcheck wine wine32:i386 winetricks || true
+
+    # 14. Unified Flatpaks
+    if command -v flatpak >/dev/null 2>&1; then
+      flatpak install -y flathub org.signal.Signal best.ellie.StartupConfiguration org.gtk.Gtk3theme.Adwaita-dark com.spotify.Client de.bund.ausweisapp.ausweisapp2 || true
+      flatpak uninstall -y --unused || true
+      flatpak update -y || true
+    fi
+
+    # 15. Root & User Auto-Update Crontabs (composer, phive, symfony, homebrew)
+    cat << 'EOF' | crontab -u root -
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+0 11 * * * composer -q self-update
+EOF
+    cat << 'EOF' | crontab -u '${ruser}' -
+PATH=${rhome}/bin:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+0 12 * * * composer -q global update
+0 12 * * * [ -x ~/bin/phive ] && { ~/bin/phive self-update > /dev/null || { rm -rf ~/.phive/http-cache && ~/bin/phive self-update > /dev/null; }; }
+0 12 * * * [ -x ~/bin/phive ] && [ -f ~/bin/.phive/phars.xml ] && (cd ~/bin && ~/bin/phive update > /dev/null || true)
+0 12 * * * [ -x ~/bin/symfony ] && { ~/bin/symfony self-update -y > /dev/null; rm -f ~/bin/__symfony__bak; }
+0 12 * * * [ -x /home/linuxbrew/.linuxbrew/bin/brew ] && HOME=/tmp/felix-brew-home HOMEBREW_CACHE=/tmp/felix-brew-cache HOMEBREW_LOGS=/tmp/felix-brew-logs XDG_CACHE_HOME=/tmp/felix-brew-cache /bin/bash -c \"mkdir -p /tmp/felix-brew-home /tmp/felix-brew-cache /tmp/felix-brew-logs && /home/linuxbrew/.linuxbrew/bin/brew update -q && /home/linuxbrew/.linuxbrew/bin/brew upgrade -q && rm -rf /tmp/felix-brew-home /tmp/felix-brew-cache /tmp/felix-brew-logs\"
+EOF
+  "
+
+  # Set ReText as default Markdown editor for user
+  run_user "$host" "no" "xdg-mime default me.mitya57.ReText.desktop text/markdown text/x-markdown 2>/dev/null || true"
 }
 
 # ------------------------------------------------------------------------------
@@ -425,7 +787,7 @@ configure_gnome_extensions() {
     NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gnome-shell-extensions
   "
 
-  if [ "$host" = "localhost" ]; then
+  if is_local_host "$host"; then
     python3 - "$SRC_HOME" <<'PY'
 import glob, json, os, shutil, sys, urllib.parse, urllib.request, zipfile
 
@@ -469,7 +831,8 @@ for meta_path in sorted(glob.glob(os.path.join(ext_dir, "*/metadata.json"))):
         pass
 PY
   else
-    local ssh_cmd="ssh $(ssh_opts_for_host "$host" "no")"
+    local ssh_cmd
+    ssh_cmd="ssh $(ssh_opts_for_host "$host" "no")"
     run_user "$host" "no" "mkdir -p \"${rhome}/.local/share/gnome-shell/extensions\""
     rsync -az --delete -e "$ssh_cmd" \
       "$SRC_HOME/.local/share/gnome-shell/extensions/" \
@@ -534,7 +897,7 @@ with open(path, "w") as f:
     f.writelines(out)
 PY
 
-  if [ "$host" != "localhost" ]; then
+  if ! is_local_host "$host"; then
     # shellcheck disable=SC2046
     scp $(ssh_opts_for_host "$host" "no") "$tmp_brewfile" "$host:/tmp/Brewfile.sync" >/dev/null
   else
@@ -554,6 +917,7 @@ PY
     fi
   "
 
+  # shellcheck disable=SC2016
   run_user "$host" "no" '
     set -e
     while pgrep -f "brew\.rb" >/dev/null 2>&1; do
@@ -640,7 +1004,7 @@ configure_engram() {
   \"project_name\": \"felix.jacobi\"
 }
 EOF
-    (cd \"${rhome}/.engram\" && /home/linuxbrew/.linuxbrew/bin/engram sync --import >/dev/null 2>&1) || true
+    (cd \"${rhome}\" && /home/linuxbrew/.linuxbrew/bin/engram sync --import >/dev/null 2>&1) || true
   "
 }
 
@@ -650,7 +1014,7 @@ EOF
 # ------------------------------------------------------------------------------
 configure_ai_agents_and_multi_auth() {
   local host="$1"
-  if [ "$host" = "localhost" ]; then
+  if is_local_host "$host"; then
     if [ -f "$SRC_HOME/.gemini/settings.json" ]; then
       sed -i 's|/home/linuxbrew/.linuxbrew/Cellar/engram/[^/]*/bin/engram|/home/linuxbrew/.linuxbrew/bin/engram|g' "$SRC_HOME/.gemini/settings.json" || true
     fi
@@ -676,9 +1040,9 @@ for host in "${TARGETS[@]}"; do
     continue
   fi
 
-  if [ "$host" = "localhost" ]; then
-    ruser="felix.jacobi"
-    rhome="/home/felix.jacobi"
+  if is_local_host "$host"; then
+    ruser="$(id -un)"
+    rhome="$SRC_HOME"
   else
     ruser="$(run_user "$host" "no" "id -un")"
     rhome="$(run_user "$host" "no" "printf '%s' \"\$HOME\"")"
@@ -693,8 +1057,9 @@ for host in "${TARGETS[@]}"; do
   configure_power_settings "$host"
   configure_i915_grub "$host"
   configure_nm_openvpn_resolved "$host" "$rhome"
-  configure_onedrive_guard "$host" "$ruser" "$rhome"
   configure_stsbl_keyring "$host"
+  configure_workstation_unification "$host" "$ruser" "$rhome"
+  configure_onedrive_guard "$host" "$ruser" "$rhome"
   configure_disable_openssh_agent "$host" "$rhome"
   configure_gnome_extensions "$host" "$rhome"
   configure_homebrew "$host" "$ruser"

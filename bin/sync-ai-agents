@@ -140,7 +140,7 @@ if [ -d "$SRC_HOME/.engram/.git" ]; then
   log "$LOCAL_FQDN" "Updating ~/.engram and importing sync chunks"
   GIT_SSH_COMMAND='ssh -4' git -C "$SRC_HOME/.engram" pull --ff-only || true
   if [ -x /home/linuxbrew/.linuxbrew/bin/engram ]; then
-    (cd "$SRC_HOME/.engram" && /home/linuxbrew/.linuxbrew/bin/engram sync --import >/dev/null 2>&1) || true
+    (cd "$SRC_HOME" && /home/linuxbrew/.linuxbrew/bin/engram sync --import >/dev/null 2>&1) || true
   fi
 fi
 
@@ -199,7 +199,7 @@ for host in "${TARGETS[@]}"; do
   \"project_name\": \"felix.jacobi\"
 }
 EOF
-    (cd \"${rhome}/.engram\" && /home/linuxbrew/.linuxbrew/bin/engram sync --import >/dev/null 2>&1) || true
+    (cd \"${rhome}\" && /home/linuxbrew/.linuxbrew/bin/engram sync --import >/dev/null 2>&1) || true
   "
 
   log "$host" "Syncing Gemini & Antigravity CLI settings, skills, plugins, and MCP schemas"
