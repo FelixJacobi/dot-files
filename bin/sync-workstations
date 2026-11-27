@@ -13,9 +13,9 @@
 #      when connecting to remote workstations to prevent GPG agent RemoteForward
 #      loops back to the origin machine; also check that ecryptfs /home/felix is
 #      mounted/unlocked before writing to user directories.
-#   2. Prevent standby on posh (mask systemd sleep targets + disable GNOME AC &
-#      battery sleep via gsettings) & disable AC standby on scary (for felix &
-#      Debian-gdm via dbus-run-session gsettings).
+#   2. Prevent automatic standby on posh (unmask systemd sleep targets if masked,
+#      disable GNOME AC & battery sleep via gsettings) & disable AC standby on
+#      scary (for felix & Debian-gdm via dbus-run-session gsettings).
 #   3. Configure Intel i915 GRUB parameters (`i915.enable_psr=0 i915.enable_dc=0
 #      i915.enable_fbc=0`) in both GRUB_CMDLINE_LINUX_DEFAULT and
 #      GRUB_CMDLINE_LINUX in /etc/default/grub + `update-grub`.
@@ -219,15 +219,15 @@ sync_local_knowledge_to_repo() {
 
 # ------------------------------------------------------------------------------
 # Step 1: Power & Standby Settings
-#   - posh: mask systemd sleep targets AND disable GNOME AC & battery sleep
+#   - posh: ensure systemd sleep targets are unmasked AND disable GNOME AC & battery sleep
 #   - scary: disable GNOME AC sleep for both felix and Debian-gdm
 # ------------------------------------------------------------------------------
 configure_power_settings() {
   local host="$1"
   case "$host" in
     "$SYNC_WORKSTATION_POSH_HOST"|posh*)
-      log "$host" "Masking systemd sleep targets and disabling GNOME automatic suspend (AC & battery)"
-      run_root "$host" "systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target"
+      log "$host" "Unmasking systemd sleep targets and disabling GNOME automatic suspend (AC & battery)"
+      run_root "$host" "systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target"
       run_user "$host" "no" "dbus-run-session -- bash -c \"
         gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'
         gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'nothing'
