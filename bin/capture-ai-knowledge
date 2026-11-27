@@ -281,9 +281,9 @@ if [ "$DRY_RUN" -eq 0 ]; then
     rsync -a --delete "$KB_BASE/" "$HOME/.gemini/config/plugins/felix-memory-knowledge-base/"
   fi
 
-  # Also export/import Engram sync chunks if engram is available
+  # Also export/import Engram sync chunks if engram is available (must run from $HOME so it writes to $HOME/.engram/)
   if [ -x /home/linuxbrew/.linuxbrew/bin/engram ] && [ -d "$HOME/.engram/.git" ]; then
-    /home/linuxbrew/.linuxbrew/bin/engram sync >/dev/null 2>&1 || true
+    (cd "$HOME" && /home/linuxbrew/.linuxbrew/bin/engram sync --all >/dev/null 2>&1) || true
   fi
 
   if [ "$DO_COMMIT" -eq 1 ]; then

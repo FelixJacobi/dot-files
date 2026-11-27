@@ -128,6 +128,30 @@ then
   ./install.sh &&
   echo "Done!" &&
   cd - > /dev/null &&
+  if command -v engram &> /dev/null && [ -d ~/.engram/.git ]
+  then
+    echo "Syncing engram memories..."
+    (
+      cd ~ &&
+      ENGRAM_OLD_HEAD="$(git -C ~/.engram rev-parse HEAD 2>/dev/null || true)" &&
+      GIT_SSH_COMMAND='ssh -4' git -C ~/.engram pull -q &&
+      ENGRAM_NEW_HEAD="$(git -C ~/.engram rev-parse HEAD 2>/dev/null || true)" &&
+      if [ "$ENGRAM_OLD_HEAD" != "$ENGRAM_NEW_HEAD" ]
+      then
+        echo "Importing updated engram memories..."
+        engram sync --import
+      fi &&
+      engram sync --all &&
+      git -C ~/.engram add manifest.json chunks/ 2>/dev/null || true
+      if ! git -C ~/.engram diff --cached --quiet
+      then
+        echo "Committing and pushing new engram memories..." &&
+        git -C ~/.engram commit -m "Synced memories" &&
+        GIT_SSH_COMMAND='ssh -4' git -C ~/.engram push -q
+      fi
+    ) &&
+    echo "Done!"
+  fi &&
   touch ~/.dot_files_update &&
   # Reexec if shell configuration changed
   echo "\nRestarting login shell...\n" &&
