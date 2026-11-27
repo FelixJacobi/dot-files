@@ -3,9 +3,10 @@
 # sync-ai-agents
 # Synchronizes all AI agent knowledge bases, skills, plugins, MCPs, Engram
 # memories, and codex-multi-auth across all workstations:
-#   - posh-wlan.jacobi-bs.de
-#   - sporty-wlan.jacobi-bs.de
-#   - scary.jacobi-bs.de
+#   - arbeit: felix.iserv.iserv.eu     (override via SYNC_WORKSTATION_ARBEIT_HOST)
+#   - posh:   posh-wlan.jacobi-bs.de   (override via SYNC_WORKSTATION_POSH_HOST)
+#   - sporty: sporty-wlan.jacobi-bs.de (override via SYNC_WORKSTATION_SPORTY_HOST)
+#   - scary:  scary.jacobi-bs.de       (override via SYNC_WORKSTATION_SCARY_HOST)
 #
 # Includes all AI/MCP/Auth workarounds from the setup session:
 #   1. Runs capture-ai-knowledge on localhost so any uncaptured local skills
@@ -17,22 +18,23 @@
 #        oauth_creds.json,state.json,extensions,installation_id,projects.json,trustedFolders.json}
 #      - Rewrites version-pinned Cellar engram binary paths in ~/.gemini/settings.json
 #        (/home/linuxbrew/.linuxbrew/Cellar/engram/*/bin/engram -> /home/linuxbrew/.linuxbrew/bin/engram)
-#      - Excludes 3GB build/cache/output/.git artifacts from plugins/dev-docs-knowledge
+#      - Includes .git repositories for all plugins and marketplaces (only excluding build/cache/output)
 #      - ~/.gemini/antigravity-cli/{mcp,plugins,plugin_data,builtin,import_manifest.json,
 #        mcp_config.json,settings.json,antigravity-oauth-token} (chmod 600 on token)
-#   4. Syncs Codex CLI configs, skills, memories, plugins cache, symlinks, and
-#      codex-multi-auth:
+#   4. Syncs Codex CLI configs, skills, memories, plugins, marketplaces (including .git),
+#      symlinks, and codex-multi-auth:
 #      - ~/.codex/{engram-compact-prompt.md,engram-instructions.md,auth.json,multi-auth,
-#        .hook-trust,.personality_migration,.sandbox_migration,config.toml,skills,memories,plugins/cache}
+#        .hook-trust,.personality_migration,.sandbox_migration,config.toml,skills,memories,
+#        plugins/cache,plugins/.marketplace-plugin-source-staging,.tmp/marketplaces}
 #      - Creates symlinks ~/.codex/.codex -> ~/git/dot-files/.codex and
 #        ~/.codex/.agents/plugins/marketplace.json -> ~/git/stuff/agent-knowledge-base/.agents/plugins/marketplace.json
 #      - Sets chmod 600 on ~/.codex/config.toml & ~/.codex/auth.json, chmod 700 on ~/.codex/multi-auth
 #      - Syncs ~/.npmrc, ~/.npm/lib/node_modules/codex-multi-auth, ~/.npm/bin/*,
 #        and ~/.local/share/applications/codex-multi-auth.desktop
-#   5. Syncs MCP servers and Knowledge Base repositories:
+#   5. Syncs MCP servers and Knowledge Base / Marketplace repositories (inclusive .git):
 #      - ~/.agent/mcp/mcp-redmine, ~/.agents, ~/.config/iserv-mcp, ~/.red
-#      - ~/git/stuff/{agent-knowledge-base,knowledge-base-plugin,mcp-redmine}
-#      - ~/git/entwicklung/dev-docs (excluding .git, build, cache, output)
+#      - ~/git/stuff/{agent-knowledge-base,knowledge-base-plugin,mcp-redmine} (with .git)
+#      - ~/git/entwicklung/dev-docs (with .git; excluding only build, cache, output)
 #   6. Rewrites /home/felix.jacobi -> /home/felix in config files on remote
 #      hosts where the username is felix, and always uses
 #      `-o ClearAllForwardings=yes` to avoid GPG socket forwarding loops.
@@ -43,10 +45,16 @@
 
 set -euo pipefail
 
+: "${SYNC_WORKSTATION_ARBEIT_HOST:=felix.iserv.iserv.eu}"
+: "${SYNC_WORKSTATION_POSH_HOST:=posh-wlan.jacobi-bs.de}"
+: "${SYNC_WORKSTATION_SPORTY_HOST:=sporty-wlan.jacobi-bs.de}"
+: "${SYNC_WORKSTATION_SCARY_HOST:=scary.jacobi-bs.de}"
+
 DEFAULT_REMOTE_HOSTS=(
-  "posh-wlan.jacobi-bs.de"
-  "sporty-wlan.jacobi-bs.de"
-  "scary.jacobi-bs.de"
+  "$SYNC_WORKSTATION_ARBEIT_HOST"
+  "$SYNC_WORKSTATION_POSH_HOST"
+  "$SYNC_WORKSTATION_SPORTY_HOST"
+  "$SYNC_WORKSTATION_SCARY_HOST"
 )
 
 if [ "$#" -gt 0 ]; then
@@ -56,6 +64,22 @@ else
 fi
 
 SRC_HOME="$HOME"
+LOCAL_FQDN="$(hostname -f 2>/dev/null || hostname)"
+LOCAL_SHORT="$(hostname -s 2>/dev/null || hostname)"
+
+is_local_host() {
+  local host="$1"
+  local h_short="${host%%.*}"
+  h_short="${h_short%-wlan}"
+  local l_short="${LOCAL_SHORT%-wlan}"
+  if [ "$host" = "localhost" ] || [ "$host" = "$LOCAL_FQDN" ] || [ "$host" = "$LOCAL_SHORT" ] || [ "$h_short" = "$l_short" ]; then
+    return 0
+  fi
+  if [ "$l_short" = "felix" ] && { [ "$host" = "$SYNC_WORKSTATION_ARBEIT_HOST" ] || [ "$host" = "felix.iserv.iserv.eu" ] || [ "$host" = "workstation.felix.mein-iserv.de" ] || [ "$host" = "arbeit" ]; }; then
+    return 0
+  fi
+  return 1
+}
 
 log() {
   printf '\n\033[1;34m==> [%s] %s\033[0m\n' "$1" "$2"
@@ -70,7 +94,7 @@ ssh_opts_for_host() {
   local need_agent="${2:-no}"
   local opts=("-o" "ConnectTimeout=8" "-o" "ClearAllForwardings=yes")
   case "$host" in
-    posh*|sporty*)
+    "$SYNC_WORKSTATION_POSH_HOST"|"$SYNC_WORKSTATION_SPORTY_HOST"|posh*|sporty*)
       opts=("-4" "${opts[@]}")
       ;;
   esac
@@ -86,7 +110,7 @@ run_user() {
   local host="$1"
   local need_agent="$2"
   shift 2
-  # shellcheck disable=SC2046
+  # shellcheck disable=SC2046,SC2029
   ssh $(ssh_opts_for_host "$host" "$need_agent") "$host" "$*"
 }
 
@@ -98,18 +122,18 @@ check_host_reachable() {
 
 # 1. Capture any uncaptured local knowledge into ~/git/stuff/knowledge-base-plugin
 if [ -x "$SRC_HOME/bin/capture-ai-knowledge" ]; then
-  log "localhost" "Running capture-ai-knowledge to ensure local KB is up to date"
+  log "$LOCAL_FQDN" "Running capture-ai-knowledge to ensure local KB is up to date"
   "$SRC_HOME/bin/capture-ai-knowledge"
 fi
 
-# 2. Normalize version-pinned Cellar engram path in localhost ~/.gemini/settings.json
+# 2. Normalize version-pinned Cellar engram path in local ~/.gemini/settings.json
 if [ -f "$SRC_HOME/.gemini/settings.json" ]; then
   sed -i 's|/home/linuxbrew/.linuxbrew/Cellar/engram/[^/]*/bin/engram|/home/linuxbrew/.linuxbrew/bin/engram|g' "$SRC_HOME/.gemini/settings.json" || true
 fi
 
-# 3. Import latest Engram chunks on localhost
+# 3. Import latest Engram chunks on local host
 if [ -d "$SRC_HOME/.engram/.git" ]; then
-  log "localhost" "Updating ~/.engram and importing sync chunks"
+  log "$LOCAL_FQDN" "Updating ~/.engram and importing sync chunks"
   GIT_SSH_COMMAND='ssh -4' git -C "$SRC_HOME/.engram" pull --ff-only || true
   if [ -x /home/linuxbrew/.linuxbrew/bin/engram ]; then
     (cd "$SRC_HOME/.engram" && /home/linuxbrew/.linuxbrew/bin/engram sync --import >/dev/null 2>&1) || true
@@ -119,7 +143,7 @@ fi
 FAILED_HOSTS=()
 
 for host in "${TARGETS[@]}"; do
-  if [ "$host" = "localhost" ]; then
+  if is_local_host "$host"; then
     continue
   fi
 
@@ -132,11 +156,13 @@ for host in "${TARGETS[@]}"; do
   rhome="$(run_user "$host" "no" "printf '%s' \"\$HOME\"")"
   ssh_cmd="ssh $(ssh_opts_for_host "$host" "no")"
 
-  log "$host" "Preparing AI agent, MCP, and knowledge base directories in $rhome"
+  log "$host" "Preparing AI agent, MCP, marketplace, and knowledge base directories in $rhome"
   run_user "$host" "no" "mkdir -p \
     \"${rhome}/.gemini/config\" \
     \"${rhome}/.gemini/antigravity-cli\" \
     \"${rhome}/.codex/plugins/cache\" \
+    \"${rhome}/.codex/plugins/.marketplace-plugin-source-staging\" \
+    \"${rhome}/.codex/.tmp/marketplaces\" \
     \"${rhome}/.codex/.agents/plugins\" \
     \"${rhome}/.codex/skills\" \
     \"${rhome}/.codex/memories\" \
@@ -185,7 +211,6 @@ EOF
   fi
 
   rsync -az --delete \
-    --exclude='plugins/dev-docs-knowledge/.git' \
     --exclude='plugins/dev-docs-knowledge/build' \
     --exclude='plugins/dev-docs-knowledge/cache' \
     --exclude='plugins/dev-docs-knowledge/output' \
@@ -211,8 +236,17 @@ EOF
     fi
   done
   rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.codex/skills/" "$host:${rhome}/.codex/skills/"
-  rsync -az --delete --exclude='.git' --exclude='.codex-baseline' -e "$ssh_cmd" "$SRC_HOME/.codex/memories/" "$host:${rhome}/.codex/memories/"
+  rsync -az --delete --exclude='.codex-baseline' -e "$ssh_cmd" "$SRC_HOME/.codex/memories/" "$host:${rhome}/.codex/memories/"
   rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.codex/plugins/cache/" "$host:${rhome}/.codex/plugins/cache/"
+  if [ -d "$SRC_HOME/.codex/plugins/.marketplace-plugin-source-staging" ]; then
+    rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.codex/plugins/.marketplace-plugin-source-staging/" "$host:${rhome}/.codex/plugins/.marketplace-plugin-source-staging/"
+  fi
+  if [ -d "$SRC_HOME/.codex/.tmp/marketplaces" ]; then
+    rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.codex/.tmp/marketplaces/" "$host:${rhome}/.codex/.tmp/marketplaces/"
+  fi
+  if [ -d "$SRC_HOME/.codex/.tmp/plugins" ]; then
+    rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.codex/.tmp/plugins/" "$host:${rhome}/.codex/.tmp/plugins/"
+  fi
 
   if [ -f "$SRC_HOME/.codex/config.toml" ]; then
     sed "s|${SRC_HOME}|${rhome}|g" "$SRC_HOME/.codex/config.toml" | \
@@ -254,7 +288,6 @@ EOF
     rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/git/stuff/$repo/" "$host:${rhome}/git/stuff/$repo/"
   done
   rsync -az --delete \
-    --exclude='.git' \
     --exclude='build' \
     --exclude='cache' \
     --exclude='output' \
