@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# sync-ai-agents
+# Synchronizes all AI agent knowledge bases, skills, plugins, MCPs, Engram
+# memories, and codex-multi-auth across all workstations:
+#   - posh-wlan.jacobi-bs.de
+#   - sporty-wlan.jacobi-bs.de
+#   - scary.jacobi-bs.de
+#
+# Steps performed:
+#   1. Runs capture-ai-knowledge on localhost so any uncaptured local skills
+#      or Codex memories are merged into ~/git/stuff/knowledge-base-plugin first.
+#   2. Syncs ~/.engram (git@git.jacobi-bs.de:ai/dot-engram.git) + config.json +
+#      `engram sync --import` on localhost and all remote hosts.
+#   3. Syncs Gemini / Antigravity CLI configs, skills, plugins, and MCP configs
+#      (~/.gemini/config, ~/.gemini/*.json, ~/.gemini/antigravity-cli/{mcp_config.json,mcp,builtin}).
+#   4. Syncs Codex CLI configs, skills, memories, plugins cache, and
+#      codex-multi-auth (~/.codex, ~/.npm/lib/node_modules/codex-multi-auth,
+#      ~/.npm/bin/*, ~/.npmrc, ~/.local/share/applications/codex-multi-auth.desktop).
+#   5. Syncs MCP servers and Knowledge Base repositories:
+#      - ~/.agent/mcp/mcp-redmine
+#      - ~/.agents
+#      - ~/.config/iserv-mcp
+#      - ~/.red
+#      - ~/git/stuff/{agent-knowledge-base,knowledge-base-plugin,mcp-redmine}
+#      - ~/git/entwicklung/dev-docs
+#   6. Rewrites /home/felix.jacobi -> /home/felix in config files on remote
+#      hosts where the username is felix, and always uses
+#      `-o ClearAllForwardings=yes` to avoid GPG socket forwarding loops.
+#
+# Usage:
+#   ~/bin/sync-ai-agents [host...]
+# ==============================================================================
+
+set -euo pipefail
+
+DEFAULT_REMOTE_HOSTS=(
+  "posh-wlan.jacobi-bs.de"
+  "sporty-wlan.jacobi-bs.de"
+  "scary.jacobi-bs.de"
+)
+
+if [ "$#" -gt 0 ]; then
+  TARGETS=("$@")
+else
+  TARGETS=("${DEFAULT_REMOTE_HOSTS[@]}")
+fi
+
+SRC_HOME="$HOME"
+
+log() {
+  printf '\n\033[1;34m==> [%s] %s\033[0m\n' "$1" "$2"
+}
+
+warn() {
+  printf '\033[1;33mWARN [%s]: %s\033[0m\n' "$1" "$2" >&2
+}
+
+ssh_opts_for_host() {
+  local host="$1"
+  local need_agent="${2:-no}"
+  local opts=("-o" "ConnectTimeout=8" "-o" "ClearAllForwardings=yes")
+  case "$host" in
+    posh*|sporty*)
+      opts=("-4" "${opts[@]}")
+      ;;
+  esac
+  if [ "$need_agent" = "yes" ]; then
+    opts+=("-o" "ForwardAgent=yes")
+  fi
+  printf '%s ' "${opts[@]}"
+}
+
+run_user() {
+  local host="$1"
+  local need_agent="$2"
+  shift 2
+  # shellcheck disable=SC2046
+  ssh $(ssh_opts_for_host "$host" "$need_agent") "$host" "$*"
+}
+
+check_host_reachable() {
+  local host="$1"
+  # shellcheck disable=SC2046
+  ssh $(ssh_opts_for_host "$host" "no") "$host" "true" >/dev/null 2>&1
+}
+
+# 1. Capture any uncaptured local knowledge into ~/git/stuff/knowledge-base-plugin
+if [ -x "$SRC_HOME/bin/capture-ai-knowledge" ]; then
+  log "localhost" "Running capture-ai-knowledge to ensure local KB is up to date"
+  "$SRC_HOME/bin/capture-ai-knowledge"
+fi
+
+# 2. Import latest Engram chunks on localhost
+if [ -d "$SRC_HOME/.engram/.git" ]; then
+  log "localhost" "Updating ~/.engram and importing sync chunks"
+  GIT_SSH_COMMAND='ssh -4' git -C "$SRC_HOME/.engram" pull --ff-only || true
+  if [ -x /home/linuxbrew/.linuxbrew/bin/engram ]; then
+    /home/linuxbrew/.linuxbrew/bin/engram sync --import >/dev/null 2>&1 || true
+  fi
+fi
+
+FAILED_HOSTS=()
+
+for host in "${TARGETS[@]}"; do
+  if [ "$host" = "localhost" ]; then
+    continue
+  fi
+
+  if ! check_host_reachable "$host"; then
+    warn "$host" "Host is currently unreachable via SSH; skipping (re-run ~/bin/sync-ai-agents $host when online)."
+    FAILED_HOSTS+=("$host")
+    continue
+  fi
+
+  rhome="$(run_user "$host" "no" "printf '%s' \"\$HOME\"")"
+  ssh_cmd="ssh $(ssh_opts_for_host "$host" "no")"
+
+  log "$host" "Preparing AI agent, MCP, and knowledge base directories in $rhome"
+  run_user "$host" "no" "mkdir -p \
+    \"${rhome}/.gemini/config\" \
+    \"${rhome}/.gemini/antigravity-cli\" \
+    \"${rhome}/.codex/plugins/cache\" \
+    \"${rhome}/.codex/skills\" \
+    \"${rhome}/.codex/memories\" \
+    \"${rhome}/.codex/multi-auth\" \
+    \"${rhome}/.npm/lib/node_modules\" \
+    \"${rhome}/.npm/bin\" \
+    \"${rhome}/.local/share/applications\" \
+    \"${rhome}/.agent/mcp\" \
+    \"${rhome}/.agents\" \
+    \"${rhome}/.config/iserv-mcp\" \
+    \"${rhome}/git/stuff\" \
+    \"${rhome}/git/entwicklung\""
+
+  log "$host" "Syncing ~/.engram repository and importing memory chunks"
+  run_user "$host" "yes" "
+    set -e
+    if [ ! -d \"${rhome}/.engram/.git\" ]; then
+      tmp_eng=\$(mktemp -d)
+      GIT_SSH_COMMAND='ssh -4' git clone git@git.jacobi-bs.de:ai/dot-engram.git \"\$tmp_eng\"
+      mkdir -p \"${rhome}/.engram\"
+      cp -a \"\$tmp_eng/.git\" \"${rhome}/.engram/\"
+      rm -rf \"\$tmp_eng\"
+      git -C \"${rhome}/.engram\" checkout -- .
+    else
+      GIT_SSH_COMMAND='ssh -4' git -C \"${rhome}/.engram\" pull --ff-only || true
+    fi
+    cat > \"${rhome}/.engram/config.json\" <<'EOF'
+{
+  \"project_name\": \"felix.jacobi\"
+}
+EOF
+    /home/linuxbrew/.linuxbrew/bin/engram sync --import >/dev/null 2>&1 || true
+  "
+
+  log "$host" "Syncing Gemini & Antigravity CLI settings, skills, plugins, and MCP schemas"
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.gemini/config/" "$host:${rhome}/.gemini/config/"
+  rsync -az -e "$ssh_cmd" \
+    "$SRC_HOME/.gemini/GEMINI.md" \
+    "$SRC_HOME/.gemini/settings.json" \
+    "$SRC_HOME/.gemini/oauth_creds.json" \
+    "$SRC_HOME/.gemini/google_accounts.json" \
+    "$SRC_HOME/.gemini/installation_id" \
+    "$SRC_HOME/.gemini/state.json" \
+    "$SRC_HOME/.gemini/projects.json" \
+    "$SRC_HOME/.gemini/trustedFolders.json" \
+    "$host:${rhome}/.gemini/"
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.gemini/antigravity-cli/mcp_config.json" "$host:${rhome}/.gemini/antigravity-cli/mcp_config.json"
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.gemini/antigravity-cli/mcp/" "$host:${rhome}/.gemini/antigravity-cli/mcp/"
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.gemini/antigravity-cli/builtin/" "$host:${rhome}/.gemini/antigravity-cli/builtin/"
+
+  log "$host" "Syncing Codex CLI settings, skills, memories, plugins, and codex-multi-auth"
+  rsync -az -e "$ssh_cmd" \
+    "$SRC_HOME/.codex/config.toml" \
+    "$SRC_HOME/.codex/auth.json" \
+    "$SRC_HOME/.codex/installation_id" \
+    "$host:${rhome}/.codex/"
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.codex/skills/" "$host:${rhome}/.codex/skills/"
+  rsync -az --delete --exclude='.git' --exclude='.codex-baseline' -e "$ssh_cmd" "$SRC_HOME/.codex/memories/" "$host:${rhome}/.codex/memories/"
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.codex/plugins/cache/" "$host:${rhome}/.codex/plugins/cache/"
+
+  run_user "$host" "no" "
+    set -e
+    chmod 644 \"${rhome}/.npmrc\" 2>/dev/null || true
+    if ! grep -q '^prefix=' \"${rhome}/.npmrc\" 2>/dev/null; then
+      printf 'prefix=%s/.npm\n' '${rhome}' > \"${rhome}/.npmrc\"
+    fi
+  "
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.npm/lib/node_modules/codex-multi-auth/" "$host:${rhome}/.npm/lib/node_modules/codex-multi-auth/"
+  rsync -az -e "$ssh_cmd" "$SRC_HOME/.npm/bin/" "$host:${rhome}/.npm/bin/"
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.codex/multi-auth/" "$host:${rhome}/.codex/multi-auth/"
+  rsync -az -e "$ssh_cmd" "$SRC_HOME/.local/share/applications/codex-multi-auth.desktop" "$host:${rhome}/.local/share/applications/codex-multi-auth.desktop"
+
+  log "$host" "Syncing MCP servers and Knowledge Base repositories"
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.agent/mcp/mcp-redmine/" "$host:${rhome}/.agent/mcp/mcp-redmine/"
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.agents/" "$host:${rhome}/.agents/"
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.config/iserv-mcp/" "$host:${rhome}/.config/iserv-mcp/"
+  rsync -az -e "$ssh_cmd" "$SRC_HOME/.red" "$host:${rhome}/.red"
+
+  for repo in agent-knowledge-base knowledge-base-plugin mcp-redmine; do
+    rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/git/stuff/$repo/" "$host:${rhome}/git/stuff/$repo/"
+  done
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/git/entwicklung/dev-docs/" "$host:${rhome}/git/entwicklung/dev-docs/"
+
+  if [ "$rhome" != "$SRC_HOME" ]; then
+    log "$host" "Adjusting home directory paths ($SRC_HOME -> $rhome) in agent & MCP configs"
+    run_user "$host" "no" "
+      set -e
+      for f in \
+        \"${rhome}/.gemini/settings.json\" \
+        \"${rhome}/.gemini/projects.json\" \
+        \"${rhome}/.gemini/trustedFolders.json\" \
+        \"${rhome}/.gemini/config/extensions/extension-enablement.json\" \
+        \"${rhome}/.gemini/antigravity-cli/mcp_config.json\" \
+        \"${rhome}/.codex/config.toml\" \
+        \"${rhome}/.local/share/applications/codex-multi-auth.desktop\"; do
+        if [ -f \"\$f\" ]; then
+          sed -i 's|${SRC_HOME}|${rhome}|g' \"\$f\"
+        fi
+      done
+      find \"${rhome}/.gemini/config/plugins\" -name '.ag-source.json' -exec sed -i 's|${SRC_HOME}|${rhome}|g' {} + 2>/dev/null || true
+    "
+  fi
+
+  log "$host" "AI knowledge, MCPs, and agent settings synced successfully."
+done
+
+if [ "${#FAILED_HOSTS[@]}" -gt 0 ]; then
+  warn "SUMMARY" "Unreachable hosts skipped: ${FAILED_HOSTS[*]}"
+  exit 1
+fi
+
+log "ALL" "All target hosts synchronized successfully."

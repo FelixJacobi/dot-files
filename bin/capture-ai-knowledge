@@ -1,0 +1,300 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# capture-ai-knowledge
+# Inspects local AI agent configurations, skills, and memories across:
+#   - ~/.gemini/config/skills
+#   - ~/.codex/skills
+#   - ~/.codex/memories (root docs, skills, extensions/ad_hoc/notes, rollout_summaries)
+# and captures any new or updated knowledge not yet stored in the personal
+# Knowledge Base repository (~/git/stuff/knowledge-base-plugin,
+# git@git.jacobi-bs.de:ai/know.git).
+#
+# Also updates all knowledge base indexes, refreshes the local installed plugin
+# copy (~/.gemini/config/plugins/felix-memory-knowledge-base), and optionally
+# creates a signed commit (--commit) and pushes it (--push).
+#
+# Usage:
+#   ~/bin/capture-ai-knowledge [--dry-run] [--commit] [--push]
+# ==============================================================================
+
+set -euo pipefail
+
+DRY_RUN=0
+DO_COMMIT=0
+DO_PUSH=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run|-n)
+      DRY_RUN=1
+      ;;
+    --commit|-c)
+      DO_COMMIT=1
+      ;;
+    --push|-p)
+      DO_COMMIT=1
+      DO_PUSH=1
+      ;;
+    --help|-h)
+      cat <<'EOF'
+Usage: capture-ai-knowledge [--dry-run] [--commit] [--push]
+
+Options:
+  --dry-run, -n   Report new or modified local AI knowledge not yet in the KB without writing files
+  --commit,  -c   Create a signed git commit (-S) in ~/git/stuff/knowledge-base-plugin if changes exist
+  --push,    -p   Commit (signed) and push changes to origin (git@git.jacobi-bs.de:ai/know.git)
+EOF
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      exit 1
+      ;;
+  esac
+done
+
+KB_REPO="$HOME/git/stuff/knowledge-base-plugin"
+KB_BASE="$KB_REPO/plugins/felix-memory-knowledge-base"
+
+if [ ! -d "$KB_BASE" ]; then
+  echo "Error: Knowledge base directory not found at $KB_BASE" >&2
+  exit 1
+fi
+
+python3 - "$HOME" "$KB_BASE" "$DRY_RUN" <<'PY'
+import datetime
+import hashlib
+import os
+import shutil
+import sys
+
+home_dir = sys.argv[1]
+kb_base = sys.argv[2]
+dry_run = sys.argv[3] == "1"
+
+kb_source = os.path.join(kb_base, "knowledge/source")
+kb_skills = os.path.join(kb_base, "skills")
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+changes = []
+
+def sync_file(src, dst, label):
+    if not os.path.isfile(src):
+        return
+    if not os.path.exists(dst):
+        changes.append(("NEW", label, src, dst))
+        if not dry_run:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy2(src, dst)
+    elif sha256(src) != sha256(dst):
+        changes.append(("UPDATED", label, src, dst))
+        if not dry_run:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy2(src, dst)
+
+# 1. ~/.gemini/config/skills -> knowledge/source/skills/<skill> AND skills/<skill>
+gem_skills = os.path.join(home_dir, ".gemini/config/skills")
+if os.path.isdir(gem_skills):
+    for skill_name in sorted(os.listdir(gem_skills)):
+        sdir = os.path.join(gem_skills, skill_name)
+        if not os.path.isdir(sdir) or skill_name.startswith("."):
+            continue
+        for root, dirs, files in os.walk(sdir):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            rel = os.path.relpath(root, sdir)
+            for f in sorted(files):
+                src_f = os.path.join(root, f)
+                rel_path = f if rel == "." else os.path.join(rel, f)
+                dst_src = os.path.join(kb_source, "skills", skill_name, rel_path)
+                dst_top = os.path.join(kb_skills, skill_name, rel_path)
+                sync_file(src_f, dst_src, f"gemini-skill->source/skills/{skill_name}/{rel_path}")
+                sync_file(src_f, dst_top, f"gemini-skill->skills/{skill_name}/{rel_path}")
+
+# 2. ~/.codex/skills -> knowledge/source/skills/<skill>
+codex_skills = os.path.join(home_dir, ".codex/skills")
+if os.path.isdir(codex_skills):
+    for skill_name in sorted(os.listdir(codex_skills)):
+        sdir = os.path.join(codex_skills, skill_name)
+        if not os.path.isdir(sdir) or skill_name.startswith("."):
+            continue
+        for root, dirs, files in os.walk(sdir):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            rel = os.path.relpath(root, sdir)
+            for f in sorted(files):
+                src_f = os.path.join(root, f)
+                rel_path = f if rel == "." else os.path.join(rel, f)
+                dst_src = os.path.join(kb_source, "skills", skill_name, rel_path)
+                sync_file(src_f, dst_src, f"codex-skill->source/skills/{skill_name}/{rel_path}")
+                # If this skill is also tracked as a top-level KB skill, keep it in sync
+                dst_top_dir = os.path.join(kb_skills, skill_name)
+                if os.path.isdir(dst_top_dir):
+                    sync_file(src_f, os.path.join(dst_top_dir, rel_path), f"codex-skill->skills/{skill_name}/{rel_path}")
+
+# 3. ~/.codex/memories -> knowledge/source/
+codex_mem = os.path.join(home_dir, ".codex/memories")
+if os.path.isdir(codex_mem):
+    for root_md in [
+        "MEMORY.md",
+        "iserv-review-conventions.md",
+        "memory_summary.md",
+        "raw_memories.md",
+        "gitlab-default-host.md",
+        "iserv-internal-git-ci.md",
+        "redmine-operations-language.md",
+        "redmine-sandbox-escalation.md",
+    ]:
+        src_f = os.path.join(codex_mem, root_md)
+        if os.path.isfile(src_f):
+            sync_file(src_f, os.path.join(kb_source, root_md), f"codex-memory/{root_md}")
+
+    for subdir in ["skills", "extensions/ad_hoc/notes", "rollout_summaries"]:
+        sdir = os.path.join(codex_mem, subdir)
+        if not os.path.isdir(sdir):
+            continue
+        for root, dirs, files in os.walk(sdir):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            rel = os.path.relpath(root, codex_mem)
+            for f in sorted(files):
+                if f.startswith("."):
+                    continue
+                src_f = os.path.join(root, f)
+                rel_path = os.path.join(rel, f)
+                sync_file(src_f, os.path.join(kb_source, rel_path), f"codex-memory/{rel_path}")
+
+if not changes:
+    print("All local AI skills, memories, ad-hoc notes, and rollout summaries are already in sync with the KB.")
+else:
+    mode_str = " (DRY RUN)" if dry_run else ""
+    print(f"Detected {len(changes)} knowledge item(s) to capture{mode_str}:")
+    for status, label, _, _ in changes:
+        print(f"  [{status:7s}] {label}")
+
+if not dry_run and changes:
+    # Regenerate KB indexes and catalog skills
+    src_skills_dir = os.path.join(kb_source, "skills")
+    adhoc_notes_dir = os.path.join(kb_source, "extensions/ad_hoc/notes")
+    rollout_dir = os.path.join(kb_source, "rollout_summaries")
+
+    local_skills = sorted([
+        d for d in os.listdir(kb_skills)
+        if os.path.isdir(os.path.join(kb_skills, d)) and os.path.isfile(os.path.join(kb_skills, d, "SKILL.md"))
+    ])
+    imported_skills = sorted([
+        d for d in os.listdir(src_skills_dir)
+        if os.path.isdir(os.path.join(src_skills_dir, d)) and os.path.isfile(os.path.join(src_skills_dir, d, "SKILL.md"))
+    ])
+
+    now_iso = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+
+    with open(os.path.join(kb_skills, "README.md"), "w") as f:
+        f.write("# Skills Index\n\n## All structured skills\n\n")
+        for s in local_skills:
+            f.write(f"- `{s}/SKILL.md`\n")
+
+    with open(os.path.join(kb_base, "knowledge/chapters/05-skills-knowledge/importierte-skills-kategorien.md"), "w") as f:
+        f.write("# Importierte Skills: Kategorien\n\n## Lokale Wissensbasis-Skills\nQuelle: `../../skills/`\n")
+        for s in local_skills:
+            f.write(f"- `{s}`\n")
+        f.write("\n## Importierte Skill-Artefakte\nQuelle: `../../source/skills/`\n")
+        for s in imported_skills:
+            f.write(f"- `{s}`\n")
+        f.write("\n## Memory-nahe Projektskills\nQuelle: `../../source/codex-home/memories/skills/`\n- `iserv-redmine-gitlab-delivery`\n- `redmine-mcp-triage`\n\n## Bewertete Einordnung\n- Lokale Wissensbasis-Skills: Struktur-, Such-, Pflege- und Alltags-Workflow-Wissen für diese Plugin-KB und agy\n- Importierte Skill-Artefakte: wiederverwendbare Arbeits- und Workflow-Skills aus Codex-Imports\n- Memory-nahe Projektskills: arbeitsprozess- und organisationsspezifisch\n")
+
+    total_entries = len(local_skills) + len(imported_skills) + 2 + 1
+    with open(os.path.join(kb_base, "knowledge/chapters/05-skills-knowledge/index.md"), "w") as f:
+        f.write(f"# Skills und Wissensbausteine\n\n- Kategorie: `05-skills-knowledge`\n- Einträge: **{total_entries}**\n\n- `importierte-skills-kategorien.md` (ausgewertete Skill-Kategorien)\n- `../../source/skills/` (importierte Skill-Artefakte, {len(imported_skills)} Einträge)\n- `../../skills/` (lokale Repo-Skills, {len(local_skills)} Einträge)\n- `../../source/codex-home/memories/skills/` (Memory-nahe Skills, 2 Einträge)\n")
+
+    with open(os.path.join(kb_base, "knowledge/articles/skills.md"), "w") as f:
+        f.write(f"# Skills\n\n- Generated: {now_iso}\n- Local knowledge-base skills: **{len(local_skills)}**\n- Imported skill artifacts: **{len(imported_skills)}**\n- Memory-adjacent project skills: **2**\n\n## Lokale Repo-Skills\n")
+        for s in local_skills:
+            f.write(f"- `plugins/felix-memory-knowledge-base/skills/{s}/SKILL.md`\n")
+        f.write("\n## Importierte Skill-Artefakte\n")
+        for s in imported_skills:
+            f.write(f"- `knowledge/source/skills/{s}/SKILL.md`\n")
+        f.write("\n## Memory-nahe Projektskills\n- `knowledge/source/codex-home/memories/skills/iserv-redmine-gitlab-delivery/SKILL.md`\n- `knowledge/source/codex-home/memories/skills/redmine-mcp-triage/SKILL.md`\n")
+
+    if os.path.isdir(adhoc_notes_dir):
+        adhoc_files = sorted(os.listdir(adhoc_notes_dir))
+        adhoc_content = (
+            "---\n"
+            "name: kb-source-extensions-ad-hoc\n"
+            "description: Structured access to ad-hoc extensions and maintainer notes captured during operations.\n"
+            "---\n\n"
+            "# kb-source-extensions-ad-hoc\n\n"
+            "## Purpose\n"
+            "Structured access to ad-hoc extensions and maintainer notes captured during operations.\n\n"
+            "## Primary source scope\n"
+            "- `knowledge/source/extensions`\n\n"
+            "## Usage\n"
+            "1. Start with this scope before searching outside it.\n"
+            "2. Summarize recurring patterns and important conventions.\n"
+            "3. Escalate to broader skills only if the local scope is insufficient.\n\n"
+            "## Example files in scope\n"
+            "- `knowledge/source/extensions/ad_hoc/instructions.md`\n"
+            + "".join(f"- `knowledge/source/extensions/ad_hoc/notes/{fn}`\n" for fn in adhoc_files)
+        )
+        for target in [
+            os.path.join(kb_skills, "kb-source-extensions-ad-hoc/SKILL.md"),
+            os.path.join(kb_source, "local-skills/kb-source-extensions-ad-hoc/SKILL.md"),
+        ]:
+            if os.path.isdir(os.path.dirname(target)):
+                with open(target, "w") as f:
+                    f.write(adhoc_content)
+
+    if os.path.isdir(rollout_dir):
+        rollout_files = sorted(os.listdir(rollout_dir))
+        rollout_content = (
+            "---\n"
+            "name: kb-source-rollout-summaries\n"
+            "description: Structured access to rollout session summaries for historical debugging and operational context.\n"
+            "---\n\n"
+            "# kb-source-rollout-summaries\n\n"
+            "## Purpose\n"
+            "Structured access to rollout session summaries for historical debugging and operational context.\n\n"
+            "## Primary source scope\n"
+            "- `knowledge/source/rollout_summaries`\n\n"
+            "## Usage\n"
+            "1. Start with this scope before searching outside it.\n"
+            "2. Summarize recurring patterns and important conventions.\n"
+            "3. Escalate to broader skills only if the local scope is insufficient.\n\n"
+            "## Example files in scope\n"
+            + "".join(f"- `knowledge/source/rollout_summaries/{fn}`\n" for fn in rollout_files)
+        )
+        for target in [
+            os.path.join(kb_skills, "kb-source-rollout-summaries/SKILL.md"),
+            os.path.join(kb_source, "local-skills/kb-source-rollout-summaries/SKILL.md"),
+        ]:
+            if os.path.isdir(os.path.dirname(target)):
+                with open(target, "w") as f:
+                    f.write(rollout_content)
+PY
+
+if [ "$DRY_RUN" -eq 0 ]; then
+  # Keep the local installed Gemini plugin copy in sync with the repository
+  if [ -d "$HOME/.gemini/config/plugins/felix-memory-knowledge-base" ]; then
+    rsync -a --delete "$KB_BASE/" "$HOME/.gemini/config/plugins/felix-memory-knowledge-base/"
+  fi
+
+  # Also export/import Engram sync chunks if engram is available
+  if [ -x /home/linuxbrew/.linuxbrew/bin/engram ] && [ -d "$HOME/.engram/.git" ]; then
+    /home/linuxbrew/.linuxbrew/bin/engram sync >/dev/null 2>&1 || true
+  fi
+
+  if [ "$DO_COMMIT" -eq 1 ]; then
+    if [ -n "$(git -C "$KB_REPO" status --porcelain)" ]; then
+      git -C "$KB_REPO" add -A
+      git -C "$KB_REPO" commit -S -m "docs: Capture local AI skills, memories, ad-hoc notes, and rollout summaries"
+      if [ "$DO_PUSH" -eq 1 ]; then
+        GIT_SSH_COMMAND='ssh -4' git -C "$KB_REPO" push origin main
+      fi
+    else
+      echo "No git changes in $KB_REPO to commit."
+    fi
+  fi
+fi

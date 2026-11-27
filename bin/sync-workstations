@@ -1,0 +1,582 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# sync-workstations
+# Idempotent setup & synchronization script across Felix Jacobi's workstations:
+#   - localhost (felix.iserv.iserv.eu)
+#   - posh-wlan.jacobi-bs.de
+#   - sporty-wlan.jacobi-bs.de
+#   - scary.jacobi-bs.de
+#
+# Performs all actions executed in the setup/troubleshooting session:
+#   1. Prevent standby on posh (mask sleep targets) & disable AC standby on scary
+#   2. Configure Intel i915 GRUB parameters (enable_psr=0 enable_dc=0 enable_fbc=0)
+#   3. Update & install NM-openvpn-update-systemd-resolved (openvpn_dns_chk fix)
+#   4. Configure onedrive.service user systemd drop-in & repair corrupted hashes
+#   5. Update STSBL repository GPG key (with SHA-512 verification) & keyring packages
+#   6. Mask user ssh-agent.socket & ssh-agent.service in favor of gpg-agent
+#   7. Install & update GNOME Shell extensions and sync /org/gnome/shell/ dconf
+#   8. Install Homebrew (/home/linuxbrew/.linuxbrew), repair taps, & sync Brewfile
+#   9. Setup ~/.engram repository (git@git.jacobi-bs.de:ai/dot-engram.git) & sync
+#  10. Sync local AI knowledge into ~/git/stuff/knowledge-base-plugin
+#  11. Sync all AI agent settings, skills, plugins, MCPs, and KBs to all hosts
+#  12. Install & configure codex-multi-auth across all hosts
+#
+# Usage:
+#   ./sync-workstations [host...]
+#   If no hosts are given, runs on: localhost posh-wlan.jacobi-bs.de sporty-wlan.jacobi-bs.de scary.jacobi-bs.de
+# ==============================================================================
+
+set -euo pipefail
+
+DEFAULT_HOSTS=(
+  "localhost"
+  "posh-wlan.jacobi-bs.de"
+  "sporty-wlan.jacobi-bs.de"
+  "scary.jacobi-bs.de"
+)
+
+if [ "$#" -gt 0 ]; then
+  TARGETS=("$@")
+else
+  TARGETS=("${DEFAULT_HOSTS[@]}")
+fi
+
+SRC_HOME="/home/felix.jacobi"
+STSBL_KEY_URL="https://repository.stsbl.de/download/linux_signingkey.pub"
+STSBL_KEY_SHA512="544e7f008fb0fb2a85a00d4d5e6b7ff1c64eb065181962bc46491439b9c08931230ba2f69886e01ecbb4b17b6d5da417c4f2c4847d78b6d0f705bcbd0539c3f0"
+
+log() {
+  printf '\n\033[1;34m==> [%s] %s\033[0m\n' "$1" "$2"
+}
+
+warn() {
+  printf '\033[1;33mWARN [%s]: %s\033[0m\n' "$1" "$2" >&2
+}
+
+# Return SSH options for a given target host.
+# Critical: always pass -o ClearAllForwardings=yes when connecting to remote
+# workstations so ~/.ssh/config.local RemoteForward rules do not overwrite the
+# origin workstation's live S.gpg-agent socket with a forwarding loop.
+ssh_opts_for_host() {
+  local host="$1"
+  local need_agent="${2:-no}"
+  local opts=("-o" "ConnectTimeout=8" "-o" "ClearAllForwardings=yes")
+  case "$host" in
+    posh*|sporty*)
+      opts=("-4" "${opts[@]}")
+      ;;
+  esac
+  if [ "$need_agent" = "yes" ]; then
+    opts+=("-o" "ForwardAgent=yes")
+  fi
+  printf '%s ' "${opts[@]}"
+}
+
+run_user() {
+  local host="$1"
+  local need_agent="$2"
+  shift 2
+  if [ "$host" = "localhost" ]; then
+    bash -c "$*"
+  else
+    # shellcheck disable=SC2046
+    ssh $(ssh_opts_for_host "$host" "$need_agent") "$host" "$*"
+  fi
+}
+
+run_root() {
+  local host="$1"
+  shift
+  if [ "$host" = "localhost" ]; then
+    ssh -o ConnectTimeout=8 -o ClearAllForwardings=yes root@localhost "$*"
+  else
+    # shellcheck disable=SC2046
+    ssh $(ssh_opts_for_host "$host" "no") "root@$host" "$*"
+  fi
+}
+
+check_host_reachable() {
+  local host="$1"
+  if [ "$host" = "localhost" ]; then
+    return 0
+  fi
+  # shellcheck disable=SC2046
+  if ssh $(ssh_opts_for_host "$host" "no") "$host" "true" >/dev/null 2>&1; then
+    return 0
+  fi
+  return 1
+}
+
+# ------------------------------------------------------------------------------
+# Step 0: Sync local AI knowledge into ~/git/stuff/knowledge-base-plugin first
+# ------------------------------------------------------------------------------
+sync_local_knowledge_to_repo() {
+  if [ -x "$SRC_HOME/bin/capture-ai-knowledge" ]; then
+    log "localhost" "Running capture-ai-knowledge to sync local AI skills and Codex memories into KB"
+    "$SRC_HOME/bin/capture-ai-knowledge"
+    return 0
+  fi
+  local kb_repo="$SRC_HOME/git/stuff/knowledge-base-plugin"
+  local kb_base="$kb_repo/plugins/felix-memory-knowledge-base"
+  if [ ! -d "$kb_base" ]; then
+    return 0
+  fi
+
+  log "localhost" "Syncing local AI agent skills and Codex memories into $kb_repo"
+  python3 - "$SRC_HOME" "$kb_base" <<'PY'
+import os, shutil, sys
+
+src_home, kb_base = sys.argv[1], sys.argv[2]
+kb_source = os.path.join(kb_base, "knowledge/source")
+kb_skills = os.path.join(kb_base, "skills")
+
+gem_skills = os.path.join(src_home, ".gemini/config/skills")
+if os.path.isdir(gem_skills):
+    for skill_name in sorted(os.listdir(gem_skills)):
+        src_dir = os.path.join(gem_skills, skill_name)
+        if not os.path.isdir(src_dir):
+            continue
+        for dst_root in [os.path.join(kb_source, "skills", skill_name), os.path.join(kb_skills, skill_name)]:
+            os.makedirs(dst_root, exist_ok=True)
+            for root, _, files in os.walk(src_dir):
+                rel = os.path.relpath(root, src_dir)
+                target_dir = dst_root if rel == "." else os.path.join(dst_root, rel)
+                os.makedirs(target_dir, exist_ok=True)
+                for f in files:
+                    shutil.copy2(os.path.join(root, f), os.path.join(target_dir, f))
+
+codex_mem = os.path.join(src_home, ".codex/memories")
+if os.path.isdir(codex_mem):
+    for root_md in ["MEMORY.md", "iserv-review-conventions.md", "memory_summary.md", "raw_memories.md"]:
+        src_f = os.path.join(codex_mem, root_md)
+        if os.path.isfile(src_f):
+            shutil.copy2(src_f, os.path.join(kb_source, root_md))
+
+    for subdir in ["skills", "extensions/ad_hoc/notes", "rollout_summaries"]:
+        sdir = os.path.join(codex_mem, subdir)
+        if not os.path.isdir(sdir):
+            continue
+        for root, _, files in os.walk(sdir):
+            rel = os.path.relpath(root, codex_mem)
+            tdir = os.path.join(kb_source, rel)
+            os.makedirs(tdir, exist_ok=True)
+            for f in files:
+                shutil.copy2(os.path.join(root, f), os.path.join(tdir, f))
+PY
+
+  rsync -a --delete "$kb_base/" "$SRC_HOME/.gemini/config/plugins/felix-memory-knowledge-base/"
+}
+
+# ------------------------------------------------------------------------------
+# Step 1: Power & Standby Settings (posh: mask sleep; scary: disable AC sleep)
+# ------------------------------------------------------------------------------
+configure_power_settings() {
+  local host="$1"
+  case "$host" in
+    posh*)
+      log "$host" "Masking systemd sleep/suspend/hibernate targets"
+      run_root "$host" "systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target"
+      ;;
+    scary*)
+      log "$host" "Disabling standby on AC power for felix and Debian-gdm"
+      run_user "$host" "no" "dbus-run-session -- bash -c \"gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing' && gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 0\""
+      run_root "$host" "su -s /bin/bash Debian-gdm -c \"dbus-run-session -- bash -c 'gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type nothing && gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 0'\""
+      ;;
+  esac
+}
+
+# ------------------------------------------------------------------------------
+# Step 2: Intel i915 Kernel Parameters in /etc/default/grub
+# ------------------------------------------------------------------------------
+configure_i915_grub() {
+  local host="$1"
+  log "$host" "Ensuring i915.enable_psr=0 i915.enable_dc=0 i915.enable_fbc=0 in /etc/default/grub"
+  run_root "$host" '
+    set -e
+    changed=0
+    for param in i915.enable_psr=0 i915.enable_dc=0 i915.enable_fbc=0; do
+      if ! grep -Eq "^GRUB_CMDLINE_LINUX_DEFAULT=.*\\b${param}\\b" /etc/default/grub; then
+        sed -i -E "s/^(GRUB_CMDLINE_LINUX_DEFAULT=\"[^\"]*)\"/\\1 ${param}\"/" /etc/default/grub
+        changed=1
+      fi
+    done
+    if [ "$changed" -eq 1 ]; then
+      update-grub
+    fi
+  '
+}
+
+# ------------------------------------------------------------------------------
+# Step 3: NM-openvpn-update-systemd-resolved (openvpn_dns_chk fix + make install)
+# ------------------------------------------------------------------------------
+configure_nm_openvpn_resolved() {
+  local host="$1"
+  local rhome="$2"
+  log "$host" "Updating & installing NM-openvpn-update-systemd-resolved"
+  run_user "$host" "yes" "
+    set -e
+    repo=\"${rhome}/git/sysadmin/NM-openvpn-update-systemd-resolved\"
+    if [ -d \"\$repo/.git\" ]; then
+      GIT_SSH_COMMAND='ssh -4' git -C \"\$repo\" pull --ff-only || true
+    fi
+  "
+  run_root "$host" "
+    set -e
+    repo=\"${rhome}/git/sysadmin/NM-openvpn-update-systemd-resolved\"
+    if [ -d \"\$repo\" ]; then
+      make -C \"\$repo\" install
+    fi
+  "
+}
+
+# ------------------------------------------------------------------------------
+# Step 4: onedrive.service user unit guard & corrupted hash repair
+# ------------------------------------------------------------------------------
+configure_onedrive_guard() {
+  local host="$1"
+  local rhome="$2"
+  log "$host" "Checking and configuring onedrive.service systemd user guard"
+  run_root "$host" "
+    set -e
+    if [ -x /usr/bin/onedrive ]; then
+      mkdir -p /etc/systemd/user/onedrive.service.d
+      cat > /etc/systemd/user/onedrive.service.d/condition.conf <<'EOF'
+[Unit]
+ConditionUser=!@system
+ConditionUser=!root
+ConditionPathExists=%h/.config/onedrive/refresh_token
+EOF
+      systemctl daemon-reload
+    else
+      rm -rf /etc/systemd/user/onedrive.service.d
+    fi
+  "
+  run_user "$host" "no" "
+    set -e
+    if [ -x /usr/bin/onedrive ] && [ -f \"${rhome}/.config/onedrive/config\" ]; then
+      for hf in \"${rhome}/.config/onedrive/.config.hash\" \"${rhome}/.config/onedrive/.config.backup\"; do
+        if [ -f \"\$hf\" ] && ! iconv -f UTF-8 -t UTF-8 \"\$hf\" >/dev/null 2>&1; then
+          rm -f \"\$hf\"
+        fi
+      done
+      if [ ! -f \"${rhome}/.config/onedrive/.config.hash\" ]; then
+        sha256sum \"${rhome}/.config/onedrive/config\" | awk '{print \$1}' > \"${rhome}/.config/onedrive/.config.hash\"
+      fi
+      if [ ! -f \"${rhome}/.config/onedrive/.config.backup\" ]; then
+        cp -a \"${rhome}/.config/onedrive/config\" \"${rhome}/.config/onedrive/.config.backup\"
+      fi
+      systemctl --user daemon-reload || true
+      if [ -f \"${rhome}/.config/onedrive/refresh_token\" ]; then
+        systemctl --user reset-failed onedrive.service || true
+        systemctl --user restart onedrive.service || true
+      fi
+    fi
+  "
+}
+
+# ------------------------------------------------------------------------------
+# Step 5: STSBL Repository Keyring Update
+# ------------------------------------------------------------------------------
+configure_stsbl_keyring() {
+  local host="$1"
+  log "$host" "Ensuring STSBL repository keyring is up to date"
+  run_root "$host" "
+    set -e
+    if [ -f /usr/share/iserv/security/apt-keys/stsbl.gpg ] || dpkg -l stsbl-keyring >/dev/null 2>&1; then
+      tmpkey=\$(mktemp)
+      trap 'rm -f \"\$tmpkey\"' EXIT
+      wget -qO \"\$tmpkey\" '${STSBL_KEY_URL}'
+      actual_sha=\$(sha512sum \"\$tmpkey\" | awk '{print \$1}')
+      if [ \"\$actual_sha\" != '${STSBL_KEY_SHA512}' ]; then
+        echo \"STSBL key SHA-512 mismatch!\" >&2
+        exit 1
+      fi
+      mkdir -p /usr/share/iserv/security/apt-keys
+      gpg --dearmor < \"\$tmpkey\" > /usr/share/iserv/security/apt-keys/stsbl.gpg
+      chmod 644 /usr/share/iserv/security/apt-keys/stsbl.gpg
+      apt-get update -qq
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq stsbl-keyring stsbl-keyring-data
+    fi
+  "
+}
+
+# ------------------------------------------------------------------------------
+# Step 6: Mask OpenSSH user ssh-agent.socket and ssh-agent.service
+# ------------------------------------------------------------------------------
+configure_disable_openssh_agent() {
+  local host="$1"
+  local rhome="$2"
+  log "$host" "Masking user ssh-agent.socket and ssh-agent.service in favor of gpg-agent"
+  run_user "$host" "no" "
+    set -e
+    mkdir -p \"${rhome}/.config/systemd/user\"
+    ln -sf /dev/null \"${rhome}/.config/systemd/user/ssh-agent.service\"
+    ln -sf /dev/null \"${rhome}/.config/systemd/user/ssh-agent.socket\"
+    systemctl --user daemon-reload || true
+    systemctl --user stop ssh-agent.socket ssh-agent.service 2>/dev/null || true
+    uid=\$(id -u)
+    dbus-update-activation-environment --systemd \"SSH_AUTH_SOCK=/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" 2>/dev/null || true
+    systemctl --user set-environment \"SSH_AUTH_SOCK=/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" 2>/dev/null || true
+  "
+}
+
+# ------------------------------------------------------------------------------
+# Step 7: GNOME Shell Extensions & dconf Synchronization
+# ------------------------------------------------------------------------------
+configure_gnome_extensions() {
+  local host="$1"
+  local rhome="$2"
+  log "$host" "Syncing GNOME Shell extensions and /org/gnome/shell/ dconf settings"
+  run_root "$host" "DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gnome-shell-extensions"
+
+  if [ "$host" != "localhost" ]; then
+    local ssh_cmd="ssh $(ssh_opts_for_host "$host" "no")"
+    run_user "$host" "no" "mkdir -p \"${rhome}/.local/share/gnome-shell/extensions\""
+    rsync -az --delete -e "$ssh_cmd" \
+      "$SRC_HOME/.local/share/gnome-shell/extensions/" \
+      "$host:${rhome}/.local/share/gnome-shell/extensions/"
+
+    local tmp_dconf
+    tmp_dconf="$(mktemp)"
+    dconf dump /org/gnome/shell/ > "$tmp_dconf"
+    # shellcheck disable=SC2046
+    scp $(ssh_opts_for_host "$host" "no") "$tmp_dconf" "$host:/tmp/gnome-shell.dconf" >/dev/null
+    rm -f "$tmp_dconf"
+    run_user "$host" "no" "dbus-run-session -- dconf load /org/gnome/shell/ < /tmp/gnome-shell.dconf && rm -f /tmp/gnome-shell.dconf"
+  fi
+}
+
+# ------------------------------------------------------------------------------
+# Step 8: Homebrew Installation & Brewfile Synchronization
+# ------------------------------------------------------------------------------
+configure_homebrew() {
+  local host="$1"
+  local ruser="$2"
+  log "$host" "Ensuring Homebrew is installed and synced with localhost Brewfile"
+
+  local tmp_brewfile
+  tmp_brewfile="$(mktemp)"
+  /home/linuxbrew/.linuxbrew/bin/brew bundle dump --file="$tmp_brewfile" --force
+
+  if [ "$host" != "localhost" ]; then
+    # shellcheck disable=SC2046
+    scp $(ssh_opts_for_host "$host" "no") "$tmp_brewfile" "$host:/tmp/Brewfile.sync" >/dev/null
+  else
+    cp -a "$tmp_brewfile" /tmp/Brewfile.sync
+  fi
+  rm -f "$tmp_brewfile"
+
+  run_root "$host" "
+    set -e
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential procps curl file git
+    if [ ! -d /home/linuxbrew/.linuxbrew ]; then
+      mkdir -p /home/linuxbrew
+      chown -R ${ruser}:${ruser} /home/linuxbrew
+    fi
+  "
+
+  run_user "$host" "no" '
+    set -e
+    if [ ! -x /home/linuxbrew/.linuxbrew/bin/brew ]; then
+      NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+    fi
+    eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+
+    # Repair any corrupted 0-byte git objects in Homebrew taps
+    while IFS= read -r -d "" empty_obj; do
+      repo_dir="${empty_obj%/.git/objects/*}"
+      echo "Repairing corrupted git objects in $repo_dir"
+      find "$repo_dir/.git/objects" -type f -empty -delete
+      git -C "$repo_dir" fetch --all --prune || brew update-reset "$repo_dir"
+    done < <(find /home/linuxbrew/.linuxbrew -path "*/.git/objects/*" -type f -empty -print0 2>/dev/null || true)
+
+    brew update --auto-update || brew update-reset
+    brew bundle --file=/tmp/Brewfile.sync --no-Upgrade || true
+    brew upgrade || true
+    rm -f /tmp/Brewfile.sync
+  '
+}
+
+# ------------------------------------------------------------------------------
+# Step 9: ~/.engram Repository Setup & Sync
+# ------------------------------------------------------------------------------
+configure_engram() {
+  local host="$1"
+  local rhome="$2"
+  log "$host" "Setting up ~/.engram repository and importing sync chunks"
+  run_user "$host" "yes" "
+    set -e
+    if [ ! -d \"${rhome}/.engram/.git\" ]; then
+      tmp_eng=\$(mktemp -d)
+      GIT_SSH_COMMAND='ssh -4' git clone git@git.jacobi-bs.de:ai/dot-engram.git \"\$tmp_eng\"
+      mkdir -p \"${rhome}/.engram\"
+      cp -a \"\$tmp_eng/.git\" \"${rhome}/.engram/\"
+      rm -rf \"\$tmp_eng\"
+      git -C \"${rhome}/.engram\" checkout -- .
+    else
+      GIT_SSH_COMMAND='ssh -4' git -C \"${rhome}/.engram\" pull --ff-only || true
+    fi
+    cat > \"${rhome}/.engram/config.json\" <<'EOF'
+{
+  \"project_name\": \"felix.jacobi\"
+}
+EOF
+    /home/linuxbrew/.linuxbrew/bin/engram sync --import >/dev/null 2>&1 || true
+  "
+}
+
+# ------------------------------------------------------------------------------
+# Step 10: AI Agent Settings, Skills, Plugins, MCPs, and Knowledge Bases
+# ------------------------------------------------------------------------------
+configure_ai_agents() {
+  local host="$1"
+  local rhome="$2"
+  if [ "$host" = "localhost" ]; then
+    return 0
+  fi
+
+  log "$host" "Syncing AI agent settings, skills, plugins, MCPs, and knowledge bases"
+  local ssh_cmd="ssh $(ssh_opts_for_host "$host" "no")"
+
+  run_user "$host" "no" "mkdir -p \
+    \"${rhome}/.gemini/config\" \
+    \"${rhome}/.gemini/antigravity-cli\" \
+    \"${rhome}/.codex/plugins/cache\" \
+    \"${rhome}/.codex/skills\" \
+    \"${rhome}/.codex/memories\" \
+    \"${rhome}/.agent/mcp\" \
+    \"${rhome}/.agents\" \
+    \"${rhome}/.config/iserv-mcp\" \
+    \"${rhome}/git/stuff\" \
+    \"${rhome}/git/entwicklung\""
+
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.gemini/config/" "$host:${rhome}/.gemini/config/"
+  rsync -az -e "$ssh_cmd" \
+    "$SRC_HOME/.gemini/GEMINI.md" \
+    "$SRC_HOME/.gemini/settings.json" \
+    "$SRC_HOME/.gemini/oauth_creds.json" \
+    "$SRC_HOME/.gemini/google_accounts.json" \
+    "$SRC_HOME/.gemini/installation_id" \
+    "$SRC_HOME/.gemini/state.json" \
+    "$SRC_HOME/.gemini/projects.json" \
+    "$SRC_HOME/.gemini/trustedFolders.json" \
+    "$host:${rhome}/.gemini/"
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.gemini/antigravity-cli/mcp_config.json" "$host:${rhome}/.gemini/antigravity-cli/mcp_config.json"
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.gemini/antigravity-cli/mcp/" "$host:${rhome}/.gemini/antigravity-cli/mcp/"
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.gemini/antigravity-cli/builtin/" "$host:${rhome}/.gemini/antigravity-cli/builtin/"
+
+  rsync -az -e "$ssh_cmd" \
+    "$SRC_HOME/.codex/config.toml" \
+    "$SRC_HOME/.codex/auth.json" \
+    "$SRC_HOME/.codex/installation_id" \
+    "$host:${rhome}/.codex/"
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.codex/skills/" "$host:${rhome}/.codex/skills/"
+  rsync -az --delete --exclude='.git' --exclude='.codex-baseline' -e "$ssh_cmd" "$SRC_HOME/.codex/memories/" "$host:${rhome}/.codex/memories/"
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.codex/plugins/cache/" "$host:${rhome}/.codex/plugins/cache/"
+
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.agent/mcp/mcp-redmine/" "$host:${rhome}/.agent/mcp/mcp-redmine/"
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.agents/" "$host:${rhome}/.agents/"
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.config/iserv-mcp/" "$host:${rhome}/.config/iserv-mcp/"
+  rsync -az -e "$ssh_cmd" "$SRC_HOME/.red" "$host:${rhome}/.red"
+
+  for repo in agent-knowledge-base knowledge-base-plugin mcp-redmine; do
+    rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/git/stuff/$repo/" "$host:${rhome}/git/stuff/$repo/"
+  done
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/git/entwicklung/dev-docs/" "$host:${rhome}/git/entwicklung/dev-docs/"
+
+  if [ "$rhome" != "$SRC_HOME" ]; then
+    run_user "$host" "no" "
+      set -e
+      for f in \
+        \"${rhome}/.gemini/settings.json\" \
+        \"${rhome}/.gemini/projects.json\" \
+        \"${rhome}/.gemini/trustedFolders.json\" \
+        \"${rhome}/.gemini/config/extensions/extension-enablement.json\" \
+        \"${rhome}/.gemini/antigravity-cli/mcp_config.json\" \
+        \"${rhome}/.codex/config.toml\"; do
+        if [ -f \"\$f\" ]; then
+          sed -i 's|/home/felix\\.jacobi|${rhome}|g' \"\$f\"
+        fi
+      done
+      find \"${rhome}/.gemini/config/plugins\" -name '.ag-source.json' -exec sed -i 's|/home/felix\\.jacobi|${rhome}|g' {} + 2>/dev/null || true
+    "
+  fi
+}
+
+# ------------------------------------------------------------------------------
+# Step 11: Setup codex-multi-auth
+# ------------------------------------------------------------------------------
+configure_codex_multi_auth() {
+  local host="$1"
+  local rhome="$2"
+  if [ "$host" = "localhost" ]; then
+    return 0
+  fi
+
+  log "$host" "Syncing and configuring codex-multi-auth"
+  local ssh_cmd="ssh $(ssh_opts_for_host "$host" "no")"
+
+  run_user "$host" "no" "
+    set -e
+    mkdir -p \"${rhome}/.npm/lib/node_modules\" \"${rhome}/.npm/bin\" \"${rhome}/.codex/multi-auth\" \"${rhome}/.local/share/applications\"
+    if [ -L \"${rhome}/.npmrc\" ] || [ ! -f \"${rhome}/.npmrc\" ]; then
+      chmod 644 \"${rhome}/.npmrc\" 2>/dev/null || true
+    fi
+    if ! grep -q '^prefix=' \"${rhome}/.npmrc\" 2>/dev/null; then
+      printf 'prefix=%s/.npm\n' '${rhome}' > \"${rhome}/.npmrc\"
+    fi
+  "
+
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.npm/lib/node_modules/codex-multi-auth/" "$host:${rhome}/.npm/lib/node_modules/codex-multi-auth/"
+  rsync -az -e "$ssh_cmd" "$SRC_HOME/.npm/bin/" "$host:${rhome}/.npm/bin/"
+  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.codex/multi-auth/" "$host:${rhome}/.codex/multi-auth/"
+  rsync -az -e "$ssh_cmd" "$SRC_HOME/.local/share/applications/codex-multi-auth.desktop" "$host:${rhome}/.local/share/applications/codex-multi-auth.desktop"
+
+  if [ "$rhome" != "$SRC_HOME" ]; then
+    run_user "$host" "no" "sed -i 's|/home/felix\\.jacobi|${rhome}|g' \"${rhome}/.local/share/applications/codex-multi-auth.desktop\""
+  fi
+}
+
+# ==============================================================================
+# Main Execution Loop
+# ==============================================================================
+sync_local_knowledge_to_repo
+
+FAILED_HOSTS=()
+
+for host in "${TARGETS[@]}"; do
+  if ! check_host_reachable "$host"; then
+    warn "$host" "Host is currently unreachable via SSH; skipping (re-run ~/bin/sync-workstations $host when online)."
+    FAILED_HOSTS+=("$host")
+    continue
+  fi
+
+  if [ "$host" = "localhost" ]; then
+    ruser="felix.jacobi"
+    rhome="/home/felix.jacobi"
+  else
+    ruser="$(run_user "$host" "no" "id -un")"
+    rhome="$(run_user "$host" "no" "printf '%s' \"\$HOME\"")"
+  fi
+
+  configure_power_settings "$host"
+  configure_i915_grub "$host"
+  configure_nm_openvpn_resolved "$host" "$rhome"
+  configure_onedrive_guard "$host" "$rhome"
+  configure_stsbl_keyring "$host"
+  configure_disable_openssh_agent "$host" "$rhome"
+  configure_gnome_extensions "$host" "$rhome"
+  configure_homebrew "$host" "$ruser"
+  configure_engram "$host" "$rhome"
+  configure_ai_agents "$host" "$rhome"
+  configure_codex_multi_auth "$host" "$rhome"
+
+  log "$host" "Completed all setup and synchronization steps successfully."
+done
+
+if [ "${#FAILED_HOSTS[@]}" -gt 0 ]; then
+  warn "SUMMARY" "Unreachable hosts skipped: ${FAILED_HOSTS[*]}"
+  exit 1
+fi
+
+log "ALL" "All target hosts synchronized successfully."
