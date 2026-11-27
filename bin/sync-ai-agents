@@ -7,23 +7,32 @@
 #   - sporty-wlan.jacobi-bs.de
 #   - scary.jacobi-bs.de
 #
-# Steps performed:
+# Includes all AI/MCP/Auth workarounds from the setup session:
 #   1. Runs capture-ai-knowledge on localhost so any uncaptured local skills
 #      or Codex memories are merged into ~/git/stuff/knowledge-base-plugin first.
-#   2. Syncs ~/.engram (git@git.jacobi-bs.de:ai/dot-engram.git) + config.json +
-#      `engram sync --import` on localhost and all remote hosts.
-#   3. Syncs Gemini / Antigravity CLI configs, skills, plugins, and MCP configs
-#      (~/.gemini/config, ~/.gemini/*.json, ~/.gemini/antigravity-cli/{mcp_config.json,mcp,builtin}).
-#   4. Syncs Codex CLI configs, skills, memories, plugins cache, and
-#      codex-multi-auth (~/.codex, ~/.npm/lib/node_modules/codex-multi-auth,
-#      ~/.npm/bin/*, ~/.npmrc, ~/.local/share/applications/codex-multi-auth.desktop).
+#   2. Syncs ~/.engram (git@git.jacobi-bs.de:ai/dot-engram.git) over IPv4
+#      (GIT_SSH_COMMAND='ssh -4'), writes config.json, and runs `engram sync --import`.
+#   3. Syncs Gemini / Antigravity CLI configs, skills, plugins, and MCP configs:
+#      - ~/.gemini/{GEMINI.md,system.md,extension_integrity.json,google_accounts.json,
+#        oauth_creds.json,state.json,extensions,installation_id,projects.json,trustedFolders.json}
+#      - Rewrites version-pinned Cellar engram binary paths in ~/.gemini/settings.json
+#        (/home/linuxbrew/.linuxbrew/Cellar/engram/*/bin/engram -> /home/linuxbrew/.linuxbrew/bin/engram)
+#      - Excludes 3GB build/cache/output/.git artifacts from plugins/dev-docs-knowledge
+#      - ~/.gemini/antigravity-cli/{mcp,plugins,plugin_data,builtin,import_manifest.json,
+#        mcp_config.json,settings.json,antigravity-oauth-token} (chmod 600 on token)
+#   4. Syncs Codex CLI configs, skills, memories, plugins cache, symlinks, and
+#      codex-multi-auth:
+#      - ~/.codex/{engram-compact-prompt.md,engram-instructions.md,auth.json,multi-auth,
+#        .hook-trust,.personality_migration,.sandbox_migration,config.toml,skills,memories,plugins/cache}
+#      - Creates symlinks ~/.codex/.codex -> ~/git/dot-files/.codex and
+#        ~/.codex/.agents/plugins/marketplace.json -> ~/git/stuff/agent-knowledge-base/.agents/plugins/marketplace.json
+#      - Sets chmod 600 on ~/.codex/config.toml & ~/.codex/auth.json, chmod 700 on ~/.codex/multi-auth
+#      - Syncs ~/.npmrc, ~/.npm/lib/node_modules/codex-multi-auth, ~/.npm/bin/*,
+#        and ~/.local/share/applications/codex-multi-auth.desktop
 #   5. Syncs MCP servers and Knowledge Base repositories:
-#      - ~/.agent/mcp/mcp-redmine
-#      - ~/.agents
-#      - ~/.config/iserv-mcp
-#      - ~/.red
+#      - ~/.agent/mcp/mcp-redmine, ~/.agents, ~/.config/iserv-mcp, ~/.red
 #      - ~/git/stuff/{agent-knowledge-base,knowledge-base-plugin,mcp-redmine}
-#      - ~/git/entwicklung/dev-docs
+#      - ~/git/entwicklung/dev-docs (excluding .git, build, cache, output)
 #   6. Rewrites /home/felix.jacobi -> /home/felix in config files on remote
 #      hosts where the username is felix, and always uses
 #      `-o ClearAllForwardings=yes` to avoid GPG socket forwarding loops.
@@ -67,6 +76,8 @@ ssh_opts_for_host() {
   esac
   if [ "$need_agent" = "yes" ]; then
     opts+=("-o" "ForwardAgent=yes")
+  else
+    opts+=("-o" "ForwardAgent=no")
   fi
   printf '%s ' "${opts[@]}"
 }
@@ -91,12 +102,17 @@ if [ -x "$SRC_HOME/bin/capture-ai-knowledge" ]; then
   "$SRC_HOME/bin/capture-ai-knowledge"
 fi
 
-# 2. Import latest Engram chunks on localhost
+# 2. Normalize version-pinned Cellar engram path in localhost ~/.gemini/settings.json
+if [ -f "$SRC_HOME/.gemini/settings.json" ]; then
+  sed -i 's|/home/linuxbrew/.linuxbrew/Cellar/engram/[^/]*/bin/engram|/home/linuxbrew/.linuxbrew/bin/engram|g' "$SRC_HOME/.gemini/settings.json" || true
+fi
+
+# 3. Import latest Engram chunks on localhost
 if [ -d "$SRC_HOME/.engram/.git" ]; then
   log "localhost" "Updating ~/.engram and importing sync chunks"
   GIT_SSH_COMMAND='ssh -4' git -C "$SRC_HOME/.engram" pull --ff-only || true
   if [ -x /home/linuxbrew/.linuxbrew/bin/engram ]; then
-    /home/linuxbrew/.linuxbrew/bin/engram sync --import >/dev/null 2>&1 || true
+    (cd "$SRC_HOME/.engram" && /home/linuxbrew/.linuxbrew/bin/engram sync --import >/dev/null 2>&1) || true
   fi
 fi
 
@@ -121,6 +137,7 @@ for host in "${TARGETS[@]}"; do
     \"${rhome}/.gemini/config\" \
     \"${rhome}/.gemini/antigravity-cli\" \
     \"${rhome}/.codex/plugins/cache\" \
+    \"${rhome}/.codex/.agents/plugins\" \
     \"${rhome}/.codex/skills\" \
     \"${rhome}/.codex/memories\" \
     \"${rhome}/.codex/multi-auth\" \
@@ -130,10 +147,11 @@ for host in "${TARGETS[@]}"; do
     \"${rhome}/.agent/mcp\" \
     \"${rhome}/.agents\" \
     \"${rhome}/.config/iserv-mcp\" \
+    \"${rhome}/.red\" \
     \"${rhome}/git/stuff\" \
     \"${rhome}/git/entwicklung\""
 
-  log "$host" "Syncing ~/.engram repository and importing memory chunks"
+  log "$host" "Syncing ~/.engram repository over IPv4 and importing memory chunks"
   run_user "$host" "yes" "
     set -e
     if [ ! -d \"${rhome}/.engram/.git\" ]; then
@@ -151,70 +169,107 @@ for host in "${TARGETS[@]}"; do
   \"project_name\": \"felix.jacobi\"
 }
 EOF
-    /home/linuxbrew/.linuxbrew/bin/engram sync --import >/dev/null 2>&1 || true
+    (cd \"${rhome}/.engram\" && /home/linuxbrew/.linuxbrew/bin/engram sync --import >/dev/null 2>&1) || true
   "
 
   log "$host" "Syncing Gemini & Antigravity CLI settings, skills, plugins, and MCP schemas"
-  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.gemini/config/" "$host:${rhome}/.gemini/config/"
-  rsync -az -e "$ssh_cmd" \
-    "$SRC_HOME/.gemini/GEMINI.md" \
-    "$SRC_HOME/.gemini/settings.json" \
-    "$SRC_HOME/.gemini/oauth_creds.json" \
-    "$SRC_HOME/.gemini/google_accounts.json" \
-    "$SRC_HOME/.gemini/installation_id" \
-    "$SRC_HOME/.gemini/state.json" \
-    "$SRC_HOME/.gemini/projects.json" \
-    "$SRC_HOME/.gemini/trustedFolders.json" \
-    "$host:${rhome}/.gemini/"
-  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.gemini/antigravity-cli/mcp_config.json" "$host:${rhome}/.gemini/antigravity-cli/mcp_config.json"
-  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.gemini/antigravity-cli/mcp/" "$host:${rhome}/.gemini/antigravity-cli/mcp/"
-  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.gemini/antigravity-cli/builtin/" "$host:${rhome}/.gemini/antigravity-cli/builtin/"
+  for item in GEMINI.md system.md extension_integrity.json google_accounts.json oauth_creds.json state.json installation_id projects.json trustedFolders.json extensions; do
+    if [ -e "$SRC_HOME/.gemini/$item" ]; then
+      rsync -az -e "$ssh_cmd" "$SRC_HOME/.gemini/$item" "$host:${rhome}/.gemini/"
+    fi
+  done
+
+  if [ -f "$SRC_HOME/.gemini/settings.json" ]; then
+    sed "s|/home/linuxbrew/.linuxbrew/Cellar/engram/[^/]*/bin/engram|/home/linuxbrew/.linuxbrew/bin/engram|g; s|${SRC_HOME}|${rhome}|g" \
+      "$SRC_HOME/.gemini/settings.json" | run_user "$host" "no" "cat > \"${rhome}/.gemini/settings.json\""
+  fi
+
+  rsync -az --delete \
+    --exclude='plugins/dev-docs-knowledge/.git' \
+    --exclude='plugins/dev-docs-knowledge/build' \
+    --exclude='plugins/dev-docs-knowledge/cache' \
+    --exclude='plugins/dev-docs-knowledge/output' \
+    --exclude='projects' \
+    -e "$ssh_cmd" \
+    "$SRC_HOME/.gemini/config/" "$host:${rhome}/.gemini/config/"
+
+  for ag_item in mcp plugins plugin_data builtin import_manifest.json mcp_config.json antigravity-oauth-token; do
+    if [ -e "$SRC_HOME/.gemini/antigravity-cli/$ag_item" ]; then
+      rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.gemini/antigravity-cli/$ag_item" "$host:${rhome}/.gemini/antigravity-cli/"
+    fi
+  done
+
+  if [ -f "$SRC_HOME/.gemini/antigravity-cli/settings.json" ]; then
+    sed "s|${SRC_HOME}|${rhome}|g" "$SRC_HOME/.gemini/antigravity-cli/settings.json" | \
+      run_user "$host" "no" "cat > \"${rhome}/.gemini/antigravity-cli/settings.json\" && chmod 600 \"${rhome}/.gemini/antigravity-cli/antigravity-oauth-token\" 2>/dev/null || true"
+  fi
 
   log "$host" "Syncing Codex CLI settings, skills, memories, plugins, and codex-multi-auth"
-  rsync -az -e "$ssh_cmd" \
-    "$SRC_HOME/.codex/config.toml" \
-    "$SRC_HOME/.codex/auth.json" \
-    "$SRC_HOME/.codex/installation_id" \
-    "$host:${rhome}/.codex/"
+  for c_item in engram-compact-prompt.md engram-instructions.md auth.json multi-auth .hook-trust .personality_migration .sandbox_migration installation_id; do
+    if [ -e "$SRC_HOME/.codex/$c_item" ]; then
+      rsync -az -e "$ssh_cmd" "$SRC_HOME/.codex/$c_item" "$host:${rhome}/.codex/"
+    fi
+  done
   rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.codex/skills/" "$host:${rhome}/.codex/skills/"
   rsync -az --delete --exclude='.git' --exclude='.codex-baseline' -e "$ssh_cmd" "$SRC_HOME/.codex/memories/" "$host:${rhome}/.codex/memories/"
   rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.codex/plugins/cache/" "$host:${rhome}/.codex/plugins/cache/"
+
+  if [ -f "$SRC_HOME/.codex/config.toml" ]; then
+    sed "s|${SRC_HOME}|${rhome}|g" "$SRC_HOME/.codex/config.toml" | \
+      run_user "$host" "no" "cat > \"${rhome}/.codex/config.toml\" && \
+        chmod 600 \"${rhome}/.codex/config.toml\" \"${rhome}/.codex/auth.json\" 2>/dev/null || true && \
+        ln -sfn \"${rhome}/git/dot-files/.codex\" \"${rhome}/.codex/.codex\" && \
+        ln -sfn \"${rhome}/git/stuff/agent-knowledge-base/.agents/plugins/marketplace.json\" \"${rhome}/.codex/.agents/plugins/marketplace.json\""
+  fi
 
   run_user "$host" "no" "
     set -e
     chmod 644 \"${rhome}/.npmrc\" 2>/dev/null || true
     if ! grep -q '^prefix=' \"${rhome}/.npmrc\" 2>/dev/null; then
-      printf 'prefix=%s/.npm\n' '${rhome}' > \"${rhome}/.npmrc\"
+      printf 'prefix=.npm\n' > \"${rhome}/.npmrc\"
     fi
   "
   rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.npm/lib/node_modules/codex-multi-auth/" "$host:${rhome}/.npm/lib/node_modules/codex-multi-auth/"
   rsync -az -e "$ssh_cmd" "$SRC_HOME/.npm/bin/" "$host:${rhome}/.npm/bin/"
   rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.codex/multi-auth/" "$host:${rhome}/.codex/multi-auth/"
-  rsync -az -e "$ssh_cmd" "$SRC_HOME/.local/share/applications/codex-multi-auth.desktop" "$host:${rhome}/.local/share/applications/codex-multi-auth.desktop"
+
+  if [ -f "$SRC_HOME/.local/share/applications/codex-multi-auth.desktop" ]; then
+    sed "s|${SRC_HOME}|${rhome}|g" "$SRC_HOME/.local/share/applications/codex-multi-auth.desktop" | \
+      run_user "$host" "no" "cat > \"${rhome}/.local/share/applications/codex-multi-auth.desktop\" && \
+        chmod 700 \"${rhome}/.codex/multi-auth\" && \
+        chmod 600 \"${rhome}/.codex/multi-auth/\"*.json* 2>/dev/null || true"
+  fi
 
   log "$host" "Syncing MCP servers and Knowledge Base repositories"
   rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.agent/mcp/mcp-redmine/" "$host:${rhome}/.agent/mcp/mcp-redmine/"
   rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.agents/" "$host:${rhome}/.agents/"
-  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/.config/iserv-mcp/" "$host:${rhome}/.config/iserv-mcp/"
-  rsync -az -e "$ssh_cmd" "$SRC_HOME/.red" "$host:${rhome}/.red"
+  rsync -az -e "$ssh_cmd" "$SRC_HOME/.config/iserv-mcp/" "$host:${rhome}/.config/iserv-mcp/"
+  if [ -d "$SRC_HOME/.red" ]; then
+    rsync -az -e "$ssh_cmd" "$SRC_HOME/.red/" "$host:${rhome}/.red/"
+  elif [ -f "$SRC_HOME/.red" ]; then
+    rsync -az -e "$ssh_cmd" "$SRC_HOME/.red" "$host:${rhome}/.red"
+  fi
 
   for repo in agent-knowledge-base knowledge-base-plugin mcp-redmine; do
     rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/git/stuff/$repo/" "$host:${rhome}/git/stuff/$repo/"
   done
-  rsync -az --delete -e "$ssh_cmd" "$SRC_HOME/git/entwicklung/dev-docs/" "$host:${rhome}/git/entwicklung/dev-docs/"
+  rsync -az --delete \
+    --exclude='.git' \
+    --exclude='build' \
+    --exclude='cache' \
+    --exclude='output' \
+    -e "$ssh_cmd" \
+    "$SRC_HOME/git/entwicklung/dev-docs/" "$host:${rhome}/git/entwicklung/dev-docs/"
 
   if [ "$rhome" != "$SRC_HOME" ]; then
     log "$host" "Adjusting home directory paths ($SRC_HOME -> $rhome) in agent & MCP configs"
     run_user "$host" "no" "
       set -e
       for f in \
-        \"${rhome}/.gemini/settings.json\" \
         \"${rhome}/.gemini/projects.json\" \
         \"${rhome}/.gemini/trustedFolders.json\" \
         \"${rhome}/.gemini/config/extensions/extension-enablement.json\" \
-        \"${rhome}/.gemini/antigravity-cli/mcp_config.json\" \
-        \"${rhome}/.codex/config.toml\" \
-        \"${rhome}/.local/share/applications/codex-multi-auth.desktop\"; do
+        \"${rhome}/.gemini/antigravity-cli/mcp_config.json\"; do
         if [ -f \"\$f\" ]; then
           sed -i 's|${SRC_HOME}|${rhome}|g' \"\$f\"
         fi
