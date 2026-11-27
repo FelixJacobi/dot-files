@@ -262,6 +262,9 @@ EOF
 
   run_user "$host" "no" "
     set -e
+    if [ -L \"${rhome}/.npmrc\" ] && [ ! -e \"${rhome}/.npmrc\" ]; then
+      rm -f \"${rhome}/.npmrc\"
+    fi
     chmod 644 \"${rhome}/.npmrc\" 2>/dev/null || true
     if ! grep -q '^prefix=' \"${rhome}/.npmrc\" 2>/dev/null; then
       printf 'prefix=.npm\n' > \"${rhome}/.npmrc\"
