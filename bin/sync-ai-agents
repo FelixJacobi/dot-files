@@ -31,11 +31,16 @@
 #      - Sets chmod 600 on ~/.codex/config.toml & ~/.codex/auth.json, chmod 700 on ~/.codex/multi-auth
 #      - Syncs ~/.npmrc, ~/.npm/lib/node_modules/codex-multi-auth, ~/.npm/bin/*,
 #        and ~/.local/share/applications/codex-multi-auth.desktop
-#   5. Syncs MCP servers, dot-files, and Knowledge Base / Marketplace repositories (inclusive .git):
+#   5. Syncs MCP servers, dot-files, and Knowledge Base / Marketplace repositories:
 #      - ~/.agent/mcp/mcp-redmine, ~/.agents, ~/.config/iserv-mcp, ~/.red
-#      - ~/git/dot-files (with .git)
-#      - ~/git/stuff/{agent-knowledge-base,knowledge-base-plugin,mcp-redmine} (with .git)
-#      - ~/git/entwicklung/dev-docs (with .git; excluding only build, cache, output)
+#      - Clones or pulls tracked Git repositories cleanly via Git (`git pull --ff-only`,
+#        never copying dirty working trees over Git checkouts):
+#        * ~/.engram (git@git.jacobi-bs.de:ai/dot-engram.git)
+#        * ~/git/dot-files (git@github.com:FelixJacobi/dot-files.git)
+#        * ~/git/stuff/agent-knowledge-base (git@git.iserv.eu:iserv/git/ai/know.git)
+#        * ~/git/stuff/knowledge-base-plugin (git@git.jacobi-bs.de:ai/know.git)
+#        * ~/git/stuff/mcp-redmine (git@git.iserv.eu:iserv/git/ai/mcp-redmine.git)
+#        * ~/git/entwicklung/dev-docs (git@git.iserv.eu:entwicklung/dev-docs.git)
 #   6. Rewrites /home/felix.jacobi -> /home/felix in config files on remote
 #      hosts where the username is felix, and always uses
 #      `-o ClearAllForwardings=yes` to avoid GPG socket forwarding loops.
@@ -94,6 +99,26 @@ warn() {
   printf '\033[1;33mWARN [%s]: %s\033[0m\n' "$1" "$2" >&2
 }
 
+# Ensure SSH_AUTH_SOCK points to a live forwarded SSH session socket if the
+# current socket (e.g. a local cardless gpg-agent on a remote office host)
+# cannot authenticate or has no active smartcard.
+select_best_local_ssh_auth_sock() {
+  local s
+  for s in /tmp/ssh-*/agent.*; do
+    if [ -S "$s" ] && SSH_AUTH_SOCK="$s" timeout 2 ssh-add -l >/dev/null 2>&1; then
+      export SSH_AUTH_SOCK="$s"
+      return 0
+    fi
+  done
+  local uid
+  uid="$(id -u)"
+  if { [ -z "${SSH_AUTH_SOCK:-}" ] || ! timeout 2 ssh-add -l >/dev/null 2>&1; } && [ -S "/run/user/${uid}/gnupg/S.gpg-agent.ssh" ] && SSH_AUTH_SOCK="/run/user/${uid}/gnupg/S.gpg-agent.ssh" timeout 2 ssh-add -l >/dev/null 2>&1; then
+    export SSH_AUTH_SOCK="/run/user/${uid}/gnupg/S.gpg-agent.ssh"
+  fi
+}
+
+select_best_local_ssh_auth_sock
+
 ssh_opts_for_host() {
   local host="$1"
   local need_agent="${2:-no}"
@@ -136,12 +161,19 @@ if [ -f "$SRC_HOME/.gemini/settings.json" ]; then
   sed -i 's|/home/linuxbrew/.linuxbrew/Cellar/engram/[^/]*/bin/engram|/home/linuxbrew/.linuxbrew/bin/engram|g' "$SRC_HOME/.gemini/settings.json" || true
 fi
 
-# 3. Import latest Engram chunks on local host
+# 3. Import and export/commit/push latest Engram chunks on local host
 if [ -d "$SRC_HOME/.engram/.git" ]; then
-  log "$LOCAL_FQDN" "Updating ~/.engram and importing sync chunks"
+  log "$LOCAL_FQDN" "Updating ~/.engram, importing/exporting sync chunks, and pushing committed state"
+  rm -rf "$SRC_HOME/.engram/.engram"
   GIT_SSH_COMMAND='ssh -4' git -C "$SRC_HOME/.engram" pull --ff-only || true
   if [ -x /home/linuxbrew/.linuxbrew/bin/engram ]; then
     (cd "$SRC_HOME" && /home/linuxbrew/.linuxbrew/bin/engram sync --import >/dev/null 2>&1) || true
+    (cd "$SRC_HOME" && /home/linuxbrew/.linuxbrew/bin/engram sync --all >/dev/null 2>&1) || true
+    git -C "$SRC_HOME/.engram" add manifest.json chunks/ 2>/dev/null || true
+    if ! git -C "$SRC_HOME/.engram" diff --cached --quiet 2>/dev/null; then
+      git -C "$SRC_HOME/.engram" commit -q -m "sync engram memories" || true
+      GIT_SSH_COMMAND='ssh -4' git -C "$SRC_HOME/.engram" push -q origin master || true
+    fi
   fi
 fi
 
@@ -179,20 +211,32 @@ for host in "${TARGETS[@]}"; do
     \"${rhome}/.agents\" \
     \"${rhome}/.config/iserv-mcp\" \
     \"${rhome}/.red\" \
-    \"${rhome}/git/dot-files\" \
+    \"${rhome}/git\" \
     \"${rhome}/git/stuff\" \
     \"${rhome}/git/entwicklung\""
 
-  log "$host" "Syncing ~/.engram repository (inclusive .git) and importing memory chunks"
-  rsync -az --info=progress2 --inplace \
-    --exclude='engram.db*' \
-    --exclude='.migrate.lock' \
-    --exclude='.instance-id*' \
-    --exclude='serve.*' \
-    -e "$ssh_cmd" \
-    "$SRC_HOME/.engram/" "$host:${rhome}/.engram/"
-  run_user "$host" "no" "
+  log "$host" "Pulling ~/.engram repository via Git over IPv4 and importing memory chunks"
+  run_user "$host" "yes" "
     set -e
+    uid=\$(id -u)
+    if { [ -z \"\${SSH_AUTH_SOCK:-}\" ] || ! timeout 2 ssh-add -l >/dev/null 2>&1; } && [ -S \"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" ] && SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" timeout 2 ssh-add -l >/dev/null 2>&1; then
+      export SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\"
+    fi
+    rm -rf \"${rhome}/.engram/.engram\"
+    if [ ! -d \"${rhome}/.engram/.git\" ]; then
+      tmp_eng=\$(mktemp -d)
+      GIT_SSH_COMMAND='ssh -4' git clone git@git.jacobi-bs.de:ai/dot-engram.git \"\$tmp_eng\"
+      mkdir -p \"${rhome}/.engram\"
+      cp -a \"\$tmp_eng/.git\" \"${rhome}/.engram/\"
+      rm -rf \"\$tmp_eng\"
+      git -C \"${rhome}/.engram\" checkout -- .
+    else
+      GIT_SSH_COMMAND='ssh -4' git -C \"${rhome}/.engram\" pull --ff-only || {
+        if [ -S \"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" ]; then
+          SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" GIT_SSH_COMMAND='ssh -4' git -C \"${rhome}/.engram\" pull --ff-only || true
+        fi
+      }
+    fi
     cat > \"${rhome}/.engram/config.json\" <<'EOF'
 {
   \"project_name\": \"felix.jacobi\"
@@ -213,13 +257,25 @@ EOF
       "$SRC_HOME/.gemini/settings.json" | run_user "$host" "no" "cat > \"${rhome}/.gemini/settings.json\""
   fi
 
-  rsync -az --info=progress2 --inplace --delete \
-    --exclude='plugins/dev-docs-knowledge/build' \
-    --exclude='plugins/dev-docs-knowledge/cache' \
-    --exclude='plugins/dev-docs-knowledge/output' \
+  rsync -az --info=progress2 --inplace --chmod=u+w --delete \
+    --exclude='plugins/dev-docs-knowledge' \
+    --exclude='plugins/felix-memory-knowledge-base' \
     --exclude='projects' \
     -e "$ssh_cmd" \
     "$SRC_HOME/.gemini/config/" "$host:${rhome}/.gemini/config/"
+
+  run_user "$host" "yes" "
+    set -e
+    uid=\$(id -u)
+    local_sock=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\"
+    if [ -d \"${rhome}/.gemini/config/plugins/dev-docs-knowledge/.git\" ]; then
+      git -C \"${rhome}/.gemini/config/plugins/dev-docs-knowledge\" pull --ff-only 2>/dev/null || {
+        if [ -S \"\$local_sock\" ]; then
+          SSH_AUTH_SOCK=\"\$local_sock\" git -C \"${rhome}/.gemini/config/plugins/dev-docs-knowledge\" pull --ff-only || true
+        fi
+      }
+    fi
+  "
 
   # Remove any stale duplicate gitlab-cli plugin MCP schemas on remote host
   run_user "$host" "no" "rm -rf \"${rhome}/.gemini/config/plugins/gitlab-cli/mcp_config.json\" \"${rhome}/.gemini/antigravity-cli/mcp/glab\" \"${rhome}/.gemini/antigravity-cli/mcp/gitlab-cli_\"*"
@@ -241,17 +297,17 @@ EOF
       rsync -az --info=progress2 -e "$ssh_cmd" "$SRC_HOME/.codex/$c_item" "$host:${rhome}/.codex/"
     fi
   done
-  rsync -az --info=progress2 --inplace --delete -e "$ssh_cmd" "$SRC_HOME/.codex/skills/" "$host:${rhome}/.codex/skills/"
-  rsync -az --info=progress2 --inplace --delete --exclude='.codex-baseline' -e "$ssh_cmd" "$SRC_HOME/.codex/memories/" "$host:${rhome}/.codex/memories/"
-  rsync -az --info=progress2 --inplace --delete -e "$ssh_cmd" "$SRC_HOME/.codex/plugins/cache/" "$host:${rhome}/.codex/plugins/cache/"
+  rsync -az --info=progress2 --inplace --chmod=u+w --delete -e "$ssh_cmd" "$SRC_HOME/.codex/skills/" "$host:${rhome}/.codex/skills/"
+  rsync -az --info=progress2 --inplace --chmod=u+w --delete --exclude='.codex-baseline' -e "$ssh_cmd" "$SRC_HOME/.codex/memories/" "$host:${rhome}/.codex/memories/"
+  rsync -az --info=progress2 --inplace --chmod=u+w --delete -e "$ssh_cmd" "$SRC_HOME/.codex/plugins/cache/" "$host:${rhome}/.codex/plugins/cache/"
   if [ -d "$SRC_HOME/.codex/plugins/.marketplace-plugin-source-staging" ]; then
-    rsync -az --info=progress2 --inplace --delete -e "$ssh_cmd" "$SRC_HOME/.codex/plugins/.marketplace-plugin-source-staging/" "$host:${rhome}/.codex/plugins/.marketplace-plugin-source-staging/"
+    rsync -az --info=progress2 --inplace --chmod=u+w --delete -e "$ssh_cmd" "$SRC_HOME/.codex/plugins/.marketplace-plugin-source-staging/" "$host:${rhome}/.codex/plugins/.marketplace-plugin-source-staging/"
   fi
   if [ -d "$SRC_HOME/.codex/.tmp/marketplaces" ]; then
-    rsync -az --info=progress2 --inplace --delete -e "$ssh_cmd" "$SRC_HOME/.codex/.tmp/marketplaces/" "$host:${rhome}/.codex/.tmp/marketplaces/"
+    rsync -az --info=progress2 --inplace --chmod=u+w --delete -e "$ssh_cmd" "$SRC_HOME/.codex/.tmp/marketplaces/" "$host:${rhome}/.codex/.tmp/marketplaces/"
   fi
   if [ -d "$SRC_HOME/.codex/.tmp/plugins" ]; then
-    rsync -az --info=progress2 --inplace --delete -e "$ssh_cmd" "$SRC_HOME/.codex/.tmp/plugins/" "$host:${rhome}/.codex/.tmp/plugins/"
+    rsync -az --info=progress2 --inplace --chmod=u+w --delete -e "$ssh_cmd" "$SRC_HOME/.codex/.tmp/plugins/" "$host:${rhome}/.codex/.tmp/plugins/"
   fi
 
   if [ -f "$SRC_HOME/.codex/config.toml" ]; then
@@ -283,7 +339,7 @@ EOF
         chmod 600 \"${rhome}/.codex/multi-auth/\"*.json* 2>/dev/null || true"
   fi
 
-  log "$host" "Syncing MCP servers and Knowledge Base repositories"
+  log "$host" "Syncing MCP servers and updating tracked Git repositories via git pull --ff-only"
   rsync -az --info=progress2 --delete -e "$ssh_cmd" "$SRC_HOME/.agent/mcp/mcp-redmine/" "$host:${rhome}/.agent/mcp/mcp-redmine/"
   rsync -az --info=progress2 --delete -e "$ssh_cmd" "$SRC_HOME/.agents/" "$host:${rhome}/.agents/"
   rsync -az --info=progress2 -e "$ssh_cmd" "$SRC_HOME/.config/iserv-mcp/" "$host:${rhome}/.config/iserv-mcp/"
@@ -293,18 +349,40 @@ EOF
     rsync -az --info=progress2 -e "$ssh_cmd" "$SRC_HOME/.red" "$host:${rhome}/.red"
   fi
 
-  if [ -d "$SRC_HOME/git/dot-files" ]; then
-    rsync -az --info=progress2 --inplace --delete -e "$ssh_cmd" "$SRC_HOME/git/dot-files/" "$host:${rhome}/git/dot-files/"
-  fi
-  for repo in agent-knowledge-base knowledge-base-plugin mcp-redmine; do
-    rsync -az --info=progress2 --inplace --delete -e "$ssh_cmd" "$SRC_HOME/git/stuff/$repo/" "$host:${rhome}/git/stuff/$repo/"
-  done
-  rsync -az --info=progress2 --inplace --delete \
-    --exclude='build' \
-    --exclude='cache' \
-    --exclude='output' \
-    -e "$ssh_cmd" \
-    "$SRC_HOME/git/entwicklung/dev-docs/" "$host:${rhome}/git/entwicklung/dev-docs/"
+  run_user "$host" "yes" "
+    set -e
+    uid=\$(id -u)
+    local_sock=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\"
+    fwd_sock=\"\${SSH_AUTH_SOCK:-}\"
+    git_pull_or_clone() {
+      local dir=\"\$1\"
+      local url=\"\$2\"
+      local ssh_cmd_git=\"\${3:-ssh}\"
+      if [ -d \"\$dir/.git\" ]; then
+        GIT_SSH_COMMAND=\"\$ssh_cmd_git\" git -C \"\$dir\" pull --ff-only 2>/dev/null || {
+          if [ -S \"\$local_sock\" ]; then
+            SSH_AUTH_SOCK=\"\$local_sock\" GIT_SSH_COMMAND=\"\$ssh_cmd_git\" git -C \"\$dir\" pull --ff-only || true
+          fi
+        }
+      else
+        mkdir -p \"\$(dirname \"\$dir\")\"
+        GIT_SSH_COMMAND=\"\$ssh_cmd_git\" git clone \"\$url\" \"\$dir\" 2>/dev/null || {
+          if [ -S \"\$local_sock\" ]; then
+            SSH_AUTH_SOCK=\"\$local_sock\" GIT_SSH_COMMAND=\"\$ssh_cmd_git\" git clone \"\$url\" \"\$dir\" || true
+          fi
+        }
+      fi
+    }
+    git_pull_or_clone \"${rhome}/git/dot-files\" \"git@github.com:FelixJacobi/dot-files.git\" \"ssh -4\"
+    git_pull_or_clone \"${rhome}/git/stuff/agent-knowledge-base\" \"git@git.iserv.eu:iserv/git/ai/know.git\" \"ssh\"
+    git_pull_or_clone \"${rhome}/git/stuff/knowledge-base-plugin\" \"git@git.jacobi-bs.de:ai/know.git\" \"ssh -4\"
+    if [ -d \"${rhome}/git/stuff/knowledge-base-plugin/plugins/felix-memory-knowledge-base\" ]; then
+      mkdir -p \"${rhome}/.gemini/config/plugins/felix-memory-knowledge-base\"
+      rsync -a --delete \"${rhome}/git/stuff/knowledge-base-plugin/plugins/felix-memory-knowledge-base/\" \"${rhome}/.gemini/config/plugins/felix-memory-knowledge-base/\"
+    fi
+    git_pull_or_clone \"${rhome}/git/stuff/mcp-redmine\" \"git@git.iserv.eu:iserv/git/ai/mcp-redmine.git\" \"ssh\"
+    git_pull_or_clone \"${rhome}/git/entwicklung/dev-docs\" \"git@git.iserv.eu:entwicklung/dev-docs.git\" \"ssh\"
+  "
 
   if [ "$rhome" != "$SRC_HOME" ]; then
     log "$host" "Adjusting home directory paths ($SRC_HOME -> $rhome) in agent & MCP configs"
