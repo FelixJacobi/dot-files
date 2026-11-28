@@ -226,6 +226,9 @@ EOF
     -e "$ssh_cmd" \
     "$SRC_HOME/.gemini/config/" "$host:${rhome}/.gemini/config/"
 
+  # Remove any stale duplicate gitlab-cli plugin MCP schemas on remote host
+  run_user "$host" "no" "rm -rf \"${rhome}/.gemini/config/plugins/gitlab-cli/mcp_config.json\" \"${rhome}/.gemini/antigravity-cli/mcp/glab\" \"${rhome}/.gemini/antigravity-cli/mcp/gitlab-cli_\"*"
+
   for ag_item in mcp plugins plugin_data builtin import_manifest.json mcp_config.json antigravity-oauth-token; do
     if [ -e "$SRC_HOME/.gemini/antigravity-cli/$ag_item" ]; then
       rsync -az --info=progress2 --inplace --delete -e "$ssh_cmd" "$SRC_HOME/.gemini/antigravity-cli/$ag_item" "$host:${rhome}/.gemini/antigravity-cli/"
