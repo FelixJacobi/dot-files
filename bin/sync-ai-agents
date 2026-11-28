@@ -99,17 +99,16 @@ warn() {
   printf '\033[1;33mWARN [%s]: %s\033[0m\n' "$1" "$2" >&2
 }
 
-# Ensure SSH_AUTH_SOCK points to a live forwarded SSH session socket if the
-# current socket (e.g. a local cardless gpg-agent on a remote office host)
-# cannot authenticate or has no active smartcard.
+# Ensure SSH_AUTH_SOCK points to the newest live forwarded SSH session socket if
+# the current socket (or an older stale /tmp/ssh-*/agent.* socket) cannot authenticate.
 select_best_local_ssh_auth_sock() {
   local s
-  for s in /tmp/ssh-*/agent.*; do
+  while IFS= read -r s; do
     if [ -S "$s" ] && SSH_AUTH_SOCK="$s" timeout 2 ssh-add -l >/dev/null 2>&1; then
       export SSH_AUTH_SOCK="$s"
       return 0
     fi
-  done
+  done < <(ls -1t /tmp/ssh-*/agent.* 2>/dev/null || true)
   local uid
   uid="$(id -u)"
   if { [ -z "${SSH_AUTH_SOCK:-}" ] || ! timeout 2 ssh-add -l >/dev/null 2>&1; } && [ -S "/run/user/${uid}/gnupg/S.gpg-agent.ssh" ] && SSH_AUTH_SOCK="/run/user/${uid}/gnupg/S.gpg-agent.ssh" timeout 2 ssh-add -l >/dev/null 2>&1; then
