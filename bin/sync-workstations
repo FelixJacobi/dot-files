@@ -418,7 +418,7 @@ configure_workstation_unification() {
 
   run_root "$host" "
     set -e
-    while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || pgrep -f unattended-upgr >/dev/null 2>&1; do
+    while fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock >/dev/null 2>&1; do
       sleep 2
     done
 
@@ -714,7 +714,7 @@ configure_stsbl_keyring() {
   run_root "$host" "
     set -e
     if [ -f /usr/share/iserv/security/apt-keys/stsbl.gpg ] || dpkg -l stsbl-keyring >/dev/null 2>&1; then
-      while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || pgrep -f unattended-upgr >/dev/null 2>&1; do
+      while fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock >/dev/null 2>&1; do
         sleep 2
       done
       tmpkey=\$(mktemp)
@@ -786,7 +786,7 @@ configure_gnome_extensions() {
   local rhome="$2"
   log "$host" "Installing, updating (GNOME 48), and syncing GNOME Shell extensions & dconf settings"
   run_root "$host" "
-    while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || pgrep -f unattended-upgr >/dev/null 2>&1; do
+    while fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock >/dev/null 2>&1; do
       sleep 2
     done
     NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gnome-shell-extensions
@@ -912,7 +912,7 @@ PY
 
   run_root "$host" "
     set -e
-    while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || pgrep -f unattended-upgr >/dev/null 2>&1; do
+    while fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock >/dev/null 2>&1; do
       sleep 2
     done
     NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential procps curl file git
