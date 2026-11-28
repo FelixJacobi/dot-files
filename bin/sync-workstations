@@ -128,10 +128,11 @@ warn() {
 # Workaround: Close any existing SSH ControlMaster sockets that might hold
 # active RemoteForward rules for S.gpg-agent back to sporty/posh/scary.
 cleanup_ssh_control_masters() {
-  for s in "$SRC_HOME"/.ssh/master-*; do
-    [ -e "$s" ] || continue
-    ssh -S "$s" -O exit dummy 2>/dev/null || rm -f "$s" || true
-  done
+#  for s in "$SRC_HOME"/.ssh/master-*; do
+#    [ -e "$s" ] || continue
+#    ssh -S "$s" -O exit dummy 2>/dev/null || rm -f "$s" || true
+#  done
+  true
 }
 
 # Return SSH options for a given target host.
