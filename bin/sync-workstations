@@ -310,7 +310,7 @@ configure_nm_openvpn_resolved() {
   if ! is_local_host "$host" && [ -d "$SRC_HOME/git/sysadmin/NM-dnr-dot" ]; then
     local ssh_cmd
     ssh_cmd="ssh $(ssh_opts_for_host "$host" "no")"
-    rsync -az --delete -e "$ssh_cmd" \
+    rsync -az --info=progress2 --delete -e "$ssh_cmd" \
       "$SRC_HOME/git/sysadmin/NM-dnr-dot/" \
       "$host:${rhome}/git/sysadmin/NM-dnr-dot/" || true
   fi
@@ -843,7 +843,7 @@ PY
     local ssh_cmd
     ssh_cmd="ssh $(ssh_opts_for_host "$host" "no")"
     run_user "$host" "no" "mkdir -p \"${rhome}/.local/share/gnome-shell/extensions\""
-    rsync -az --delete -e "$ssh_cmd" \
+    rsync -az --info=progress2 --delete -e "$ssh_cmd" \
       "$SRC_HOME/.local/share/gnome-shell/extensions/" \
       "$host:${rhome}/.local/share/gnome-shell/extensions/"
 
