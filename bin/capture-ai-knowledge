@@ -291,7 +291,7 @@ if [ "$DRY_RUN" -eq 0 ]; then
       git -C "$KB_REPO" add -A
       git -C "$KB_REPO" commit -S -m "docs: Capture local AI skills, memories, ad-hoc notes, and rollout summaries"
       if [ "$DO_PUSH" -eq 1 ]; then
-        GIT_SSH_COMMAND='ssh -4' git -C "$KB_REPO" push origin main
+        git -C "$KB_REPO" push origin main
       fi
     else
       echo "No git changes in $KB_REPO to commit."

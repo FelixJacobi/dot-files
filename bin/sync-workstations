@@ -42,8 +42,8 @@
 #      (`HOME=/tmp/... HOMEBREW_CACHE=/tmp/...`) to avoid ecryptfs filename-length
 #      and lock errors on `posh`, and maintain backward-compatible Caskroom
 #      version symlinks for `antigravity-cli` so running sandboxes don't break.
-#  10. Setup `~/.engram` repository (`git@git.jacobi-bs.de:ai/dot-engram.git`)
-#      over IPv4 (`GIT_SSH_COMMAND='ssh -4'`), write `config.json`, and run
+#  10. Setup `~/.engram` repository (`git@git.jacobi-bs.de:ai/dot-engram.git`),
+#      write `config.json`, and run
 #      `engram sync --import`.
 #  11. Capture uncaptured local AI knowledge (`capture-ai-knowledge`) into
 #      `~/git/stuff/knowledge-base-plugin`.
@@ -300,7 +300,7 @@ configure_i915_grub() {
 
 # ------------------------------------------------------------------------------
 # Step 3: NM-openvpn-update-systemd-resolved & NM-dnr-dot (99-dnr-dot)
-#   Workaround: Pull over IPv4 (`GIT_SSH_COMMAND='ssh -4'`) and run `make install`,
+#   Workaround: Pull via Git and run `make install`,
 #   plus directly patch `/usr/local/lib/NetworkManager/openvpn_dns_chk` in case
 #   the git checkout is missing. Also deploy and synthetically trigger `99-dnr-dot`.
 # ------------------------------------------------------------------------------
@@ -316,15 +316,15 @@ configure_nm_openvpn_resolved() {
     for repo_name in NM-openvpn-update-systemd-resolved NM-dnr-dot; do
       repo=\"${rhome}/git/sysadmin/\${repo_name}\"
       if [ -d \"\$repo/.git\" ]; then
-        GIT_SSH_COMMAND='ssh -4' git -C \"\$repo\" pull --ff-only 2>/dev/null || {
+        git -C \"\$repo\" pull --ff-only 2>/dev/null || {
           if [ -S \"\$local_sock\" ]; then
-            SSH_AUTH_SOCK=\"\$local_sock\" GIT_SSH_COMMAND='ssh -4' git -C \"\$repo\" pull --ff-only || true
+            SSH_AUTH_SOCK=\"\$local_sock\" git -C \"\$repo\" pull --ff-only || true
           fi
         }
       else
-        GIT_SSH_COMMAND='ssh -4' git -C \"${rhome}/git/sysadmin\" clone \"git@git.jacobi-bs.de:sysadmin/\${repo_name}.git\" 2>/dev/null || {
+        git -C \"${rhome}/git/sysadmin\" clone \"git@git.jacobi-bs.de:sysadmin/\${repo_name}.git\" 2>/dev/null || {
           if [ -S \"\$local_sock\" ]; then
-            SSH_AUTH_SOCK=\"\$local_sock\" GIT_SSH_COMMAND='ssh -4' git -C \"${rhome}/git/sysadmin\" clone \"git@git.jacobi-bs.de:sysadmin/\${repo_name}.git\" || true
+            SSH_AUTH_SOCK=\"\$local_sock\" git -C \"${rhome}/git/sysadmin\" clone \"git@git.jacobi-bs.de:sysadmin/\${repo_name}.git\" || true
           fi
         }
       fi
@@ -380,7 +380,7 @@ configure_workstation_unification() {
   fi
   run_user "$host" "yes" "
     if [ -d \"${rhome}/git/dot-files/.git\" ]; then
-      GIT_SSH_COMMAND='ssh -4' git -C \"${rhome}/git/dot-files\" pull --ff-only || true
+      git -C \"${rhome}/git/dot-files\" pull --ff-only || true
     fi
     if [ -d \"${rhome}/git/magic-v3-autoloader/.git\" ]; then
       git -C \"${rhome}/git/magic-v3-autoloader\" pull --ff-only || true
@@ -1011,7 +1011,7 @@ PY
 configure_engram() {
   local host="$1"
   local rhome="$2"
-  log "$host" "Setting up ~/.engram repository over IPv4 and importing sync chunks"
+  log "$host" "Setting up ~/.engram repository and importing sync chunks"
   run_user "$host" "yes" "
     set -e
     uid=\$(id -u)
@@ -1019,9 +1019,9 @@ configure_engram() {
     rm -rf \"${rhome}/.engram/.engram\"
     if [ ! -d \"${rhome}/.engram/.git\" ]; then
       tmp_eng=\$(mktemp -d)
-      GIT_SSH_COMMAND='ssh -4' git clone git@git.jacobi-bs.de:ai/dot-engram.git \"\$tmp_eng\" 2>/dev/null || {
+      git clone git@git.jacobi-bs.de:ai/dot-engram.git \"\$tmp_eng\" 2>/dev/null || {
         if [ -S \"\$local_sock\" ]; then
-          SSH_AUTH_SOCK=\"\$local_sock\" GIT_SSH_COMMAND='ssh -4' git clone git@git.jacobi-bs.de:ai/dot-engram.git \"\$tmp_eng\"
+          SSH_AUTH_SOCK=\"\$local_sock\" git clone git@git.jacobi-bs.de:ai/dot-engram.git \"\$tmp_eng\"
         fi
       }
       mkdir -p \"${rhome}/.engram\"
@@ -1029,9 +1029,9 @@ configure_engram() {
       rm -rf \"\$tmp_eng\"
       git -C \"${rhome}/.engram\" checkout -- .
     else
-      GIT_SSH_COMMAND='ssh -4' git -C \"${rhome}/.engram\" pull --ff-only 2>/dev/null || {
+      git -C \"${rhome}/.engram\" pull --ff-only 2>/dev/null || {
         if [ -S \"\$local_sock\" ]; then
-          SSH_AUTH_SOCK=\"\$local_sock\" GIT_SSH_COMMAND='ssh -4' git -C \"${rhome}/.engram\" pull --ff-only || true
+          SSH_AUTH_SOCK=\"\$local_sock\" git -C \"${rhome}/.engram\" pull --ff-only || true
         fi
       }
     fi

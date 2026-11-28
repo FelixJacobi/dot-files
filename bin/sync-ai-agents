@@ -11,8 +11,8 @@
 # Includes all AI/MCP/Auth workarounds from the setup session:
 #   1. Runs capture-ai-knowledge on localhost so any uncaptured local skills
 #      or Codex memories are merged into ~/git/stuff/knowledge-base-plugin first.
-#   2. Syncs ~/.engram (git@git.jacobi-bs.de:ai/dot-engram.git) over IPv4
-#      (GIT_SSH_COMMAND='ssh -4'), writes config.json, and runs `engram sync --import`.
+#   2. Syncs ~/.engram (git@git.jacobi-bs.de:ai/dot-engram.git),
+#      writes config.json, and runs `engram sync --import`.
 #   3. Syncs Gemini / Antigravity CLI configs, skills, plugins, and MCP configs:
 #      - ~/.gemini/{GEMINI.md,system.md,extension_integrity.json,google_accounts.json,
 #        oauth_creds.json,state.json,extensions,installation_id,projects.json,trustedFolders.json}
@@ -165,14 +165,14 @@ fi
 if [ -d "$SRC_HOME/.engram/.git" ]; then
   log "$LOCAL_FQDN" "Updating ~/.engram, importing/exporting sync chunks, and pushing committed state"
   rm -rf "$SRC_HOME/.engram/.engram"
-  GIT_SSH_COMMAND='ssh -4' git -C "$SRC_HOME/.engram" pull --ff-only || true
+  git -C "$SRC_HOME/.engram" pull --ff-only || true
   if [ -x /home/linuxbrew/.linuxbrew/bin/engram ]; then
     (cd "$SRC_HOME" && /home/linuxbrew/.linuxbrew/bin/engram sync --import >/dev/null 2>&1) || true
     (cd "$SRC_HOME" && /home/linuxbrew/.linuxbrew/bin/engram sync --all >/dev/null 2>&1) || true
     git -C "$SRC_HOME/.engram" add manifest.json chunks/ 2>/dev/null || true
     if ! git -C "$SRC_HOME/.engram" diff --cached --quiet 2>/dev/null; then
       git -C "$SRC_HOME/.engram" commit -q -m "sync engram memories" || true
-      GIT_SSH_COMMAND='ssh -4' git -C "$SRC_HOME/.engram" push -q origin master || true
+      git -C "$SRC_HOME/.engram" push -q origin master || true
     fi
   fi
 fi
@@ -215,7 +215,7 @@ for host in "${TARGETS[@]}"; do
     \"${rhome}/git/stuff\" \
     \"${rhome}/git/entwicklung\""
 
-  log "$host" "Pulling ~/.engram repository via Git over IPv4 and importing memory chunks"
+  log "$host" "Pulling ~/.engram repository via Git and importing memory chunks"
   run_user "$host" "yes" "
     set -e
     uid=\$(id -u)
@@ -225,15 +225,15 @@ for host in "${TARGETS[@]}"; do
     rm -rf \"${rhome}/.engram/.engram\"
     if [ ! -d \"${rhome}/.engram/.git\" ]; then
       tmp_eng=\$(mktemp -d)
-      GIT_SSH_COMMAND='ssh -4' git clone git@git.jacobi-bs.de:ai/dot-engram.git \"\$tmp_eng\"
+      git clone git@git.jacobi-bs.de:ai/dot-engram.git \"\$tmp_eng\"
       mkdir -p \"${rhome}/.engram\"
       cp -a \"\$tmp_eng/.git\" \"${rhome}/.engram/\"
       rm -rf \"\$tmp_eng\"
       git -C \"${rhome}/.engram\" checkout -- .
     else
-      GIT_SSH_COMMAND='ssh -4' git -C \"${rhome}/.engram\" pull --ff-only || {
+      git -C \"${rhome}/.engram\" pull --ff-only || {
         if [ -S \"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" ]; then
-          SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" GIT_SSH_COMMAND='ssh -4' git -C \"${rhome}/.engram\" pull --ff-only || true
+          SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" git -C \"${rhome}/.engram\" pull --ff-only || true
         fi
       }
     fi
@@ -353,35 +353,33 @@ EOF
     set -e
     uid=\$(id -u)
     local_sock=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\"
-    fwd_sock=\"\${SSH_AUTH_SOCK:-}\"
     git_pull_or_clone() {
       local dir=\"\$1\"
       local url=\"\$2\"
-      local ssh_cmd_git=\"\${3:-ssh}\"
       if [ -d \"\$dir/.git\" ]; then
-        GIT_SSH_COMMAND=\"\$ssh_cmd_git\" git -C \"\$dir\" pull --ff-only 2>/dev/null || {
+        git -C \"\$dir\" pull --ff-only 2>/dev/null || {
           if [ -S \"\$local_sock\" ]; then
-            SSH_AUTH_SOCK=\"\$local_sock\" GIT_SSH_COMMAND=\"\$ssh_cmd_git\" git -C \"\$dir\" pull --ff-only || true
+            SSH_AUTH_SOCK=\"\$local_sock\" git -C \"\$dir\" pull --ff-only || true
           fi
         }
       else
         mkdir -p \"\$(dirname \"\$dir\")\"
-        GIT_SSH_COMMAND=\"\$ssh_cmd_git\" git clone \"\$url\" \"\$dir\" 2>/dev/null || {
+        git clone \"\$url\" \"\$dir\" 2>/dev/null || {
           if [ -S \"\$local_sock\" ]; then
-            SSH_AUTH_SOCK=\"\$local_sock\" GIT_SSH_COMMAND=\"\$ssh_cmd_git\" git clone \"\$url\" \"\$dir\" || true
+            SSH_AUTH_SOCK=\"\$local_sock\" git clone \"\$url\" \"\$dir\" || true
           fi
         }
       fi
     }
-    git_pull_or_clone \"${rhome}/git/dot-files\" \"git@github.com:FelixJacobi/dot-files.git\" \"ssh -4\"
-    git_pull_or_clone \"${rhome}/git/stuff/agent-knowledge-base\" \"git@git.iserv.eu:iserv/git/ai/know.git\" \"ssh\"
-    git_pull_or_clone \"${rhome}/git/stuff/knowledge-base-plugin\" \"git@git.jacobi-bs.de:ai/know.git\" \"ssh -4\"
+    git_pull_or_clone \"${rhome}/git/dot-files\" \"git@github.com:FelixJacobi/dot-files.git\"
+    git_pull_or_clone \"${rhome}/git/stuff/agent-knowledge-base\" \"git@git.iserv.eu:iserv/git/ai/know.git\"
+    git_pull_or_clone \"${rhome}/git/stuff/knowledge-base-plugin\" \"git@git.jacobi-bs.de:ai/know.git\"
     if [ -d \"${rhome}/git/stuff/knowledge-base-plugin/plugins/felix-memory-knowledge-base\" ]; then
       mkdir -p \"${rhome}/.gemini/config/plugins/felix-memory-knowledge-base\"
       rsync -a --delete \"${rhome}/git/stuff/knowledge-base-plugin/plugins/felix-memory-knowledge-base/\" \"${rhome}/.gemini/config/plugins/felix-memory-knowledge-base/\"
     fi
-    git_pull_or_clone \"${rhome}/git/stuff/mcp-redmine\" \"git@git.iserv.eu:iserv/git/ai/mcp-redmine.git\" \"ssh\"
-    git_pull_or_clone \"${rhome}/git/entwicklung/dev-docs\" \"git@git.iserv.eu:entwicklung/dev-docs.git\" \"ssh\"
+    git_pull_or_clone \"${rhome}/git/stuff/mcp-redmine\" \"git@git.iserv.eu:iserv/git/ai/mcp-redmine.git\"
+    git_pull_or_clone \"${rhome}/git/entwicklung/dev-docs\" \"git@git.iserv.eu:entwicklung/dev-docs.git\"
   "
 
   if [ "$rhome" != "$SRC_HOME" ]; then

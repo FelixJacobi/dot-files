@@ -141,7 +141,7 @@ then
   (
     cd ~ &&
     ENGRAM_OLD_HEAD="$(git -C ~/.engram rev-parse HEAD 2>/dev/null || true)" &&
-    GIT_SSH_COMMAND='ssh -4' git -C ~/.engram pull -q &&
+    git -C ~/.engram pull -q &&
     ENGRAM_NEW_HEAD="$(git -C ~/.engram rev-parse HEAD 2>/dev/null || true)" &&
     if [ "$ENGRAM_OLD_HEAD" != "$ENGRAM_NEW_HEAD" ]
     then
@@ -154,7 +154,7 @@ then
     then
       echo "Committing and pushing new engram memories..." &&
       git -C ~/.engram commit -m "Synced memories" &&
-      GIT_SSH_COMMAND='ssh -4' git -C ~/.engram push -q
+      git -C ~/.engram push -q
     fi
   ) &&
   echo "Done!" &&
