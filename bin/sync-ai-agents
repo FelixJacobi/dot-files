@@ -219,6 +219,7 @@ EOF
   fi
 
   rsync -az --inplace --delete \
+    --exclude='plugins/dev-docs-knowledge/.git' \
     --exclude='plugins/dev-docs-knowledge/build' \
     --exclude='plugins/dev-docs-knowledge/cache' \
     --exclude='plugins/dev-docs-knowledge/output' \
@@ -299,6 +300,7 @@ EOF
     rsync -az --inplace --delete -e "$ssh_cmd" "$SRC_HOME/git/stuff/$repo/" "$host:${rhome}/git/stuff/$repo/"
   done
   rsync -az --inplace --delete \
+    --exclude='.git' \
     --exclude='build' \
     --exclude='cache' \
     --exclude='output' \
