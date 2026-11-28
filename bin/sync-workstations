@@ -529,8 +529,12 @@ EOF
       systemctl reload-or-restart exim4 2>/dev/null || true
     fi
 
-    # 9. APT Sources & Preferences (IServ, STSBL, Mozilla, Haspr, Google Chrome cleanup)
+    # 9. APT Sources & Preferences (IServ, STSBL, Mozilla, Haspr, Google Chrome cleanup, NodeSource key refresh)
     rm -f /etc/apt/sources.list.d/google-chrome.list /etc/apt/trusted.gpg.d/google-chrome.gpg /etc/apt/sources.list.d/iserv_non-free.list /etc/apt/sources.list.d/haspr.list
+    if [ -f /etc/apt/sources.list.d/nodesource.list ] || [ -f /usr/share/keyrings/nodesource.gpg ]; then
+      curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor --yes -o /usr/share/keyrings/nodesource.gpg 2>/dev/null || true
+      chmod 0644 /usr/share/keyrings/nodesource.gpg 2>/dev/null || true
+    fi
     . /etc/os-release
     suite_prefix=\"\${VERSION_CODENAME:-trixie}\"
     cat << EOF > /etc/apt/sources.list.d/iserv.list
