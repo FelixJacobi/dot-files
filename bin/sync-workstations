@@ -294,7 +294,7 @@ configure_nm_openvpn_resolved() {
   run_user "$host" "yes" "
     set -e
     uid=\$(id -u)
-    if [ -S \"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" ] && SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" ssh-add -l >/dev/null 2>&1; then
+    if { [ -z \"\${SSH_AUTH_SOCK:-}\" ] || ! timeout 2 ssh-add -l >/dev/null 2>&1; } && [ -S \"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" ] && SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" timeout 2 ssh-add -l >/dev/null 2>&1; then
       export SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\"
     fi
     mkdir -p \"${rhome}/git/sysadmin\"
@@ -995,7 +995,7 @@ configure_engram() {
   run_user "$host" "yes" "
     set -e
     uid=\$(id -u)
-    if [ -S \"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" ] && SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" ssh-add -l >/dev/null 2>&1; then
+    if { [ -z \"\${SSH_AUTH_SOCK:-}\" ] || ! timeout 2 ssh-add -l >/dev/null 2>&1; } && [ -S \"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" ] && SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" timeout 2 ssh-add -l >/dev/null 2>&1; then
       export SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\"
     fi
     if [ ! -d \"${rhome}/.engram/.git\" ]; then
