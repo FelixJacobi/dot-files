@@ -291,28 +291,24 @@ configure_nm_openvpn_resolved() {
   local host="$1"
   local rhome="$2"
   log "$host" "Updating & installing NM-openvpn-update-systemd-resolved and NM-dnr-dot"
-  run_user "$host" "yes" "
-    set -e
-    uid=\$(id -u)
-    if { [ -z \"\${SSH_AUTH_SOCK:-}\" ] || ! timeout 2 ssh-add -l >/dev/null 2>&1; } && [ -S \"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" ] && SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" timeout 2 ssh-add -l >/dev/null 2>&1; then
-      export SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\"
-    fi
-    mkdir -p \"${rhome}/git/sysadmin\"
+  if is_local_host "$host"; then
     for repo_name in NM-openvpn-update-systemd-resolved NM-dnr-dot; do
-      repo=\"${rhome}/git/sysadmin/\${repo_name}\"
-      if [ -d \"\$repo/.git\" ]; then
-        GIT_SSH_COMMAND='ssh -4' git -C \"\$repo\" pull --ff-only || true
-      else
-        GIT_SSH_COMMAND='ssh -4' git -C \"${rhome}/git/sysadmin\" clone \"git@git.jacobi-bs.de:sysadmin/\${repo_name}.git\" || true
+      repo="${rhome}/git/sysadmin/${repo_name}"
+      if [ -d "$repo/.git" ]; then
+        GIT_SSH_COMMAND='ssh -4' git -C "$repo" pull --ff-only || true
       fi
     done
-  "
-  if ! is_local_host "$host" && [ -d "$SRC_HOME/git/sysadmin/NM-dnr-dot" ]; then
+  else
     local ssh_cmd
     ssh_cmd="ssh $(ssh_opts_for_host "$host" "no")"
-    rsync -az --info=progress2 --delete -e "$ssh_cmd" \
-      "$SRC_HOME/git/sysadmin/NM-dnr-dot/" \
-      "$host:${rhome}/git/sysadmin/NM-dnr-dot/" || true
+    run_user "$host" "no" "mkdir -p \"${rhome}/git/sysadmin\""
+    for repo_name in NM-openvpn-update-systemd-resolved NM-dnr-dot; do
+      if [ -d "$SRC_HOME/git/sysadmin/$repo_name" ]; then
+        rsync -az --info=progress2 --inplace --delete -e "$ssh_cmd" \
+          "$SRC_HOME/git/sysadmin/$repo_name/" \
+          "$host:${rhome}/git/sysadmin/$repo_name/" || true
+      fi
+    done
   fi
   run_root "$host" "
     set -e
@@ -995,23 +991,25 @@ PY
 configure_engram() {
   local host="$1"
   local rhome="$2"
-  log "$host" "Setting up ~/.engram repository over IPv4 and importing sync chunks"
-  run_user "$host" "yes" "
+  log "$host" "Setting up ~/.engram repository (inclusive .git) and importing sync chunks"
+  if is_local_host "$host"; then
+    if [ -d "${rhome}/.engram/.git" ]; then
+      GIT_SSH_COMMAND='ssh -4' git -C "${rhome}/.engram" pull --ff-only || true
+    fi
+  else
+    local ssh_cmd
+    ssh_cmd="ssh $(ssh_opts_for_host "$host" "no")"
+    run_user "$host" "no" "mkdir -p \"${rhome}/.engram\""
+    rsync -az --info=progress2 --inplace \
+      --exclude='engram.db*' \
+      --exclude='.migrate.lock' \
+      --exclude='.instance-id*' \
+      --exclude='serve.*' \
+      -e "$ssh_cmd" \
+      "$SRC_HOME/.engram/" "$host:${rhome}/.engram/"
+  fi
+  run_user "$host" "no" "
     set -e
-    uid=\$(id -u)
-    if { [ -z \"\${SSH_AUTH_SOCK:-}\" ] || ! timeout 2 ssh-add -l >/dev/null 2>&1; } && [ -S \"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" ] && SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" timeout 2 ssh-add -l >/dev/null 2>&1; then
-      export SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\"
-    fi
-    if [ ! -d \"${rhome}/.engram/.git\" ]; then
-      tmp_eng=\$(mktemp -d)
-      GIT_SSH_COMMAND='ssh -4' git clone git@git.jacobi-bs.de:ai/dot-engram.git \"\$tmp_eng\"
-      mkdir -p \"${rhome}/.engram\"
-      cp -a \"\$tmp_eng/.git\" \"${rhome}/.engram/\"
-      rm -rf \"\$tmp_eng\"
-      git -C \"${rhome}/.engram\" checkout -- .
-    else
-      GIT_SSH_COMMAND='ssh -4' git -C \"${rhome}/.engram\" pull --ff-only || true
-    fi
     cat > \"${rhome}/.engram/config.json\" <<'EOF'
 {
   \"project_name\": \"felix.jacobi\"

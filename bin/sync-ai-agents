@@ -31,8 +31,9 @@
 #      - Sets chmod 600 on ~/.codex/config.toml & ~/.codex/auth.json, chmod 700 on ~/.codex/multi-auth
 #      - Syncs ~/.npmrc, ~/.npm/lib/node_modules/codex-multi-auth, ~/.npm/bin/*,
 #        and ~/.local/share/applications/codex-multi-auth.desktop
-#   5. Syncs MCP servers and Knowledge Base / Marketplace repositories (inclusive .git):
+#   5. Syncs MCP servers, dot-files, and Knowledge Base / Marketplace repositories (inclusive .git):
 #      - ~/.agent/mcp/mcp-redmine, ~/.agents, ~/.config/iserv-mcp, ~/.red
+#      - ~/git/dot-files (with .git)
 #      - ~/git/stuff/{agent-knowledge-base,knowledge-base-plugin,mcp-redmine} (with .git)
 #      - ~/git/entwicklung/dev-docs (with .git; excluding only build, cache, output)
 #   6. Rewrites /home/felix.jacobi -> /home/felix in config files on remote
@@ -178,26 +179,20 @@ for host in "${TARGETS[@]}"; do
     \"${rhome}/.agents\" \
     \"${rhome}/.config/iserv-mcp\" \
     \"${rhome}/.red\" \
+    \"${rhome}/git/dot-files\" \
     \"${rhome}/git/stuff\" \
     \"${rhome}/git/entwicklung\""
 
-  log "$host" "Syncing ~/.engram repository over IPv4 and importing memory chunks"
-  run_user "$host" "yes" "
+  log "$host" "Syncing ~/.engram repository (inclusive .git) and importing memory chunks"
+  rsync -az --info=progress2 --inplace \
+    --exclude='engram.db*' \
+    --exclude='.migrate.lock' \
+    --exclude='.instance-id*' \
+    --exclude='serve.*' \
+    -e "$ssh_cmd" \
+    "$SRC_HOME/.engram/" "$host:${rhome}/.engram/"
+  run_user "$host" "no" "
     set -e
-    uid=\$(id -u)
-    if { [ -z \"\${SSH_AUTH_SOCK:-}\" ] || ! timeout 2 ssh-add -l >/dev/null 2>&1; } && [ -S \"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" ] && SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" timeout 2 ssh-add -l >/dev/null 2>&1; then
-      export SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\"
-    fi
-    if [ ! -d \"${rhome}/.engram/.git\" ]; then
-      tmp_eng=\$(mktemp -d)
-      GIT_SSH_COMMAND='ssh -4' git clone git@git.jacobi-bs.de:ai/dot-engram.git \"\$tmp_eng\"
-      mkdir -p \"${rhome}/.engram\"
-      cp -a \"\$tmp_eng/.git\" \"${rhome}/.engram/\"
-      rm -rf \"\$tmp_eng\"
-      git -C \"${rhome}/.engram\" checkout -- .
-    else
-      GIT_SSH_COMMAND='ssh -4' git -C \"${rhome}/.engram\" pull --ff-only || true
-    fi
     cat > \"${rhome}/.engram/config.json\" <<'EOF'
 {
   \"project_name\": \"felix.jacobi\"
@@ -298,6 +293,9 @@ EOF
     rsync -az --info=progress2 -e "$ssh_cmd" "$SRC_HOME/.red" "$host:${rhome}/.red"
   fi
 
+  if [ -d "$SRC_HOME/git/dot-files" ]; then
+    rsync -az --info=progress2 --inplace --delete -e "$ssh_cmd" "$SRC_HOME/git/dot-files/" "$host:${rhome}/git/dot-files/"
+  fi
   for repo in agent-knowledge-base knowledge-base-plugin mcp-redmine; do
     rsync -az --info=progress2 --inplace --delete -e "$ssh_cmd" "$SRC_HOME/git/stuff/$repo/" "$host:${rhome}/git/stuff/$repo/"
   done
