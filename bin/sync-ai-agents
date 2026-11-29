@@ -167,7 +167,7 @@ if [ -d "$SRC_HOME/.engram/.git" ]; then
   git -C "$SRC_HOME/.engram" pull --ff-only || true
   if [ -x /home/linuxbrew/.linuxbrew/bin/engram ]; then
     (cd "$SRC_HOME" && /home/linuxbrew/.linuxbrew/bin/engram sync --import >/dev/null 2>&1) || true
-    (cd "$SRC_HOME" && /home/linuxbrew/.linuxbrew/bin/engram sync --all >/dev/null 2>&1) || true
+    (cd "$SRC_HOME" && /home/linuxbrew/.linuxbrew/bin/engram sync --all --include-prompts >/dev/null 2>&1) || true
     git -C "$SRC_HOME/.engram" add manifest.json chunks/ 2>/dev/null || true
     if ! git -C "$SRC_HOME/.engram" diff --cached --quiet 2>/dev/null; then
       git -C "$SRC_HOME/.engram" commit -q -m "sync engram memories" || true

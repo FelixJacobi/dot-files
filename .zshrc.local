@@ -148,7 +148,7 @@ then
       echo "Importing updated engram memories..." &&
       engram sync --import
     fi &&
-    engram sync --all &&
+    engram sync --all --include-prompts &&
     git -C ~/.engram add manifest.json chunks/ 2>/dev/null || true
     if ! git -C ~/.engram diff --cached --quiet
     then
