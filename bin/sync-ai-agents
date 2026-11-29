@@ -218,8 +218,18 @@ for host in "${TARGETS[@]}"; do
   run_user "$host" "yes" "
     set -e
     uid=\$(id -u)
-    if { [ -z \"\${SSH_AUTH_SOCK:-}\" ] || ! timeout 2 ssh-add -l >/dev/null 2>&1; } && [ -S \"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" ] && SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" timeout 2 ssh-add -l >/dev/null 2>&1; then
-      export SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\"
+    local_sock=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\"
+    if { [ -z \"\${SSH_AUTH_SOCK:-}\" ] || ! timeout 2 ssh-add -l >/dev/null 2>&1; }; then
+      if [ -S \"\$local_sock\" ] && SSH_AUTH_SOCK=\"\$local_sock\" timeout 2 ssh-add -l >/dev/null 2>&1; then
+        export SSH_AUTH_SOCK=\"\$local_sock\"
+      else
+        for s in \$(ls -1t /tmp/ssh-*/agent.* 2>/dev/null || true); do
+          if [ -S \"\$s\" ] && SSH_AUTH_SOCK=\"\$s\" timeout 2 ssh-add -l >/dev/null 2>&1; then
+            export SSH_AUTH_SOCK=\"\$s\"
+            break
+          fi
+        done
+      fi
     fi
     rm -rf \"${rhome}/.engram/.engram\"
     if [ ! -d \"${rhome}/.engram/.git\" ]; then
@@ -231,8 +241,8 @@ for host in "${TARGETS[@]}"; do
       git -C \"${rhome}/.engram\" checkout -- .
     else
       git -C \"${rhome}/.engram\" pull --ff-only || {
-        if [ -S \"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" ]; then
-          SSH_AUTH_SOCK=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\" git -C \"${rhome}/.engram\" pull --ff-only || true
+        if [ -S \"\$local_sock\" ]; then
+          SSH_AUTH_SOCK=\"\$local_sock\" git -C \"${rhome}/.engram\" pull --ff-only || true
         fi
       }
     fi
@@ -267,12 +277,24 @@ EOF
     set -e
     uid=\$(id -u)
     local_sock=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\"
+    if { [ -z \"\${SSH_AUTH_SOCK:-}\" ] || ! timeout 2 ssh-add -l >/dev/null 2>&1; }; then
+      if [ -S \"\$local_sock\" ] && SSH_AUTH_SOCK=\"\$local_sock\" timeout 2 ssh-add -l >/dev/null 2>&1; then
+        export SSH_AUTH_SOCK=\"\$local_sock\"
+      else
+        for s in \$(ls -1t /tmp/ssh-*/agent.* 2>/dev/null || true); do
+          if [ -S \"\$s\" ] && SSH_AUTH_SOCK=\"\$s\" timeout 2 ssh-add -l >/dev/null 2>&1; then
+            export SSH_AUTH_SOCK=\"\$s\"
+            break
+          fi
+        done
+      fi
+    fi
     if [ -d \"${rhome}/.gemini/config/plugins/dev-docs-knowledge/.git\" ]; then
       git -C \"${rhome}/.gemini/config/plugins/dev-docs-knowledge\" pull --ff-only 2>/dev/null || {
         if [ -S \"\$local_sock\" ]; then
-          SSH_AUTH_SOCK=\"\$local_sock\" git -C \"${rhome}/.gemini/config/plugins/dev-docs-knowledge\" pull --ff-only || true
+          SSH_AUTH_SOCK=\"\$local_sock\" git -C \"${rhome}/.gemini/config/plugins/dev-docs-knowledge\" pull --ff-only 2>/dev/null || true
         fi
-      }
+      } || true
     fi
   "
 
@@ -352,10 +374,27 @@ EOF
     set -e
     uid=\$(id -u)
     local_sock=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\"
+    if { [ -z \"\${SSH_AUTH_SOCK:-}\" ] || ! timeout 2 ssh-add -l >/dev/null 2>&1; }; then
+      if [ -S \"\$local_sock\" ] && SSH_AUTH_SOCK=\"\$local_sock\" timeout 2 ssh-add -l >/dev/null 2>&1; then
+        export SSH_AUTH_SOCK=\"\$local_sock\"
+      else
+        for s in \$(ls -1t /tmp/ssh-*/agent.* 2>/dev/null || true); do
+          if [ -S \"\$s\" ] && SSH_AUTH_SOCK=\"\$s\" timeout 2 ssh-add -l >/dev/null 2>&1; then
+            export SSH_AUTH_SOCK=\"\$s\"
+            break
+          fi
+        done
+      fi
+    fi
     git_pull_or_clone() {
       local dir=\"\$1\"
       local url=\"\$2\"
       if [ -d \"\$dir/.git\" ]; then
+        local branch
+        branch=\"\$(git -C \"\$dir\" symbolic-ref --quiet --short HEAD 2>/dev/null || true)\"
+        if [ -n \"\$branch\" ] && ! git -C \"\$dir\" rev-parse --verify --quiet \"@{u}\" >/dev/null 2>&1; then
+          git -C \"\$dir\" branch --set-upstream-to=\"origin/\$branch\" \"\$branch\" >/dev/null 2>&1 || true
+        fi
         git -C \"\$dir\" pull --ff-only 2>/dev/null || {
           if [ -S \"\$local_sock\" ]; then
             SSH_AUTH_SOCK=\"\$local_sock\" git -C \"\$dir\" pull --ff-only || true

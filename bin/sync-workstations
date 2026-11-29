@@ -312,6 +312,18 @@ configure_nm_openvpn_resolved() {
     set -e
     uid=\$(id -u)
     local_sock=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\"
+    if { [ -z \"\${SSH_AUTH_SOCK:-}\" ] || ! timeout 2 ssh-add -l >/dev/null 2>&1; }; then
+      if [ -S \"\$local_sock\" ] && SSH_AUTH_SOCK=\"\$local_sock\" timeout 2 ssh-add -l >/dev/null 2>&1; then
+        export SSH_AUTH_SOCK=\"\$local_sock\"
+      else
+        for s in \$(ls -1t /tmp/ssh-*/agent.* 2>/dev/null || true); do
+          if [ -S \"\$s\" ] && SSH_AUTH_SOCK=\"\$s\" timeout 2 ssh-add -l >/dev/null 2>&1; then
+            export SSH_AUTH_SOCK=\"\$s\"
+            break
+          fi
+        done
+      fi
+    fi
     mkdir -p \"${rhome}/git/sysadmin\"
     for repo_name in NM-openvpn-update-systemd-resolved NM-dnr-dot; do
       repo=\"${rhome}/git/sysadmin/\${repo_name}\"
@@ -1016,6 +1028,18 @@ configure_engram() {
     set -e
     uid=\$(id -u)
     local_sock=\"/run/user/\${uid}/gnupg/S.gpg-agent.ssh\"
+    if { [ -z \"\${SSH_AUTH_SOCK:-}\" ] || ! timeout 2 ssh-add -l >/dev/null 2>&1; }; then
+      if [ -S \"\$local_sock\" ] && SSH_AUTH_SOCK=\"\$local_sock\" timeout 2 ssh-add -l >/dev/null 2>&1; then
+        export SSH_AUTH_SOCK=\"\$local_sock\"
+      else
+        for s in \$(ls -1t /tmp/ssh-*/agent.* 2>/dev/null || true); do
+          if [ -S \"\$s\" ] && SSH_AUTH_SOCK=\"\$s\" timeout 2 ssh-add -l >/dev/null 2>&1; then
+            export SSH_AUTH_SOCK=\"\$s\"
+            break
+          fi
+        done
+      fi
+    fi
     rm -rf \"${rhome}/.engram/.engram\"
     if [ ! -d \"${rhome}/.engram/.git\" ]; then
       tmp_eng=\$(mktemp -d)
