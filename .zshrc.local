@@ -31,7 +31,7 @@ then
   path+=( "/home/linuxbrew/.linuxbrew/bin" "/home/linuxbrew/.linuxbrew/sbin" )
 
   # 4. Sauber machen
-  typeset -U path
+  typeset -gU path PATH
   export PATH
 fi
 
@@ -57,7 +57,7 @@ fi
 if [ -d ~/".cargo/bin" ]
 then
   path+=( ~"/.cargo/bin")
-  typeset -U path
+  typeset -gU path PATH
   export PATH
 fi
 
