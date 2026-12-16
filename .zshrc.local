@@ -134,12 +134,13 @@ then
   exec -l "$SHELL"
 fi
 
-# Sync engram memories if running interactively, engram is installed, and last sync was more than 24 hours ago
-if [ -t 0 ] && command -v engram &> /dev/null && [ -d ~/.engram/.git ] && ([ ! -f ~/.engram_update ] || [ ! -z "$(find ~ -maxdepth 1 -name ".engram_update" -mmin +1440)" ])
+# Sync engram memories if running interactively in a terminal, engram is installed, and last sync was more than 24 hours ago
+if [[ -o interactive ]] && [ -t 0 ] && [ -t 1 ] && [ -t 2 ] && [ "${TERM:-dumb}" != "dumb" ] && command -v engram &> /dev/null && [ -d ~/.engram/.git ] && ([ ! -f ~/.engram_update ] || [ ! -z "$(find ~ -maxdepth 1 -name ".engram_update" -mmin +1440)" ])
 then
   echo "Syncing engram memories..." &&
   (
     cd ~ &&
+    export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes}" &&
     ENGRAM_OLD_HEAD="$(git -C ~/.engram rev-parse HEAD 2>/dev/null || true)" &&
     git -C ~/.engram pull -q &&
     ENGRAM_NEW_HEAD="$(git -C ~/.engram rev-parse HEAD 2>/dev/null || true)" &&
