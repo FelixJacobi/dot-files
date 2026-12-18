@@ -152,7 +152,7 @@ def mcp_definition(config, base):
     return result
 
 
-def import_servers(home, codex, plugins, claude, user_config, dry_run):
+def import_servers(home, codex, plugins, claude, user_config, manifest, dry_run):
     files = [
         (codex.get("mcp_servers", {}), home),
         *(
@@ -180,18 +180,53 @@ def import_servers(home, codex, plugins, claude, user_config, dry_run):
             if definition := mcp_definition(config, base):
                 servers[name] = definition
 
-    failed = []
-    for name, definition in servers.items():
-        if name in existing or dry_run:
-            continue
-        result = subprocess.run(
-            [claude, "mcp", "add-json", "--scope", "user", name, json.dumps(definition)],
-            text=True, capture_output=True, check=False,
-        )
+    def claude_mcp(*args):
+        result = subprocess.run([claude, "mcp", *args], text=True, capture_output=True, check=False)
         if result.returncode:
-            print(f"{name}: {(result.stderr or result.stdout).strip()}", file=sys.stderr)
+            print(f"{args[3]}: {(result.stderr or result.stdout).strip()}", file=sys.stderr)
+        return not result.returncode
+
+    # A server counts as ours while its Claude entry is still exactly what this script
+    # registered; entries that were edited by hand or added otherwise are never touched.
+    previous = read_config(manifest)
+    managed = {}
+    failed = []
+    updated = []
+    for name, definition in servers.items():
+        current = existing.get(name)
+        if current == definition:
+            managed[name] = definition
+            continue
+        if current is not None:
+            if current != previous.get(name):
+                continue
+            if dry_run:
+                updated.append(name)
+                continue
+            if not claude_mcp("remove", "--scope", "user", name):
+                managed[name] = current
+                failed.append(name)
+                continue
+            updated.append(name)
+        elif dry_run:
+            continue
+        if claude_mcp("add-json", "--scope", "user", name, json.dumps(definition)):
+            managed[name] = definition
+        else:
             failed.append(name)
+
+    for name in previous.keys() - servers.keys():
+        if existing.get(name) == previous[name] and not dry_run:
+            if claude_mcp("remove", "--scope", "user", name):
+                updated.append(name)
+            else:
+                managed[name] = previous[name]
+
+    if not dry_run:
+        manifest.write_text(json.dumps(managed, indent=2, sort_keys=True) + "\n")
     print("Claude MCP servers available from the source configuration: " + ", ".join(sorted(servers)))
+    if updated:
+        print("Claude MCP servers updated or removed: " + ", ".join(sorted(updated)))
     if failed:
         sys.exit("Claude could not register: " + ", ".join(failed))
 
@@ -243,7 +278,9 @@ def main():
         )
 
     print(f"Claude shared skill links: {link_skills(sources, claude_dir / 'skills', args.dry_run)}")
-    import_servers(home, codex, plugins, claude, user_config, args.dry_run)
+    import_servers(
+        home, codex, plugins, claude, user_config, claude_dir / "shared-ai-mcp.json", args.dry_run,
+    )
 
 
 if __name__ == "__main__":
