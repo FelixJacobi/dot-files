@@ -111,6 +111,39 @@ agy() {
   tmux new-session -s "$name" -- "$bin" "$@" \; set-option -w -t "$name" remain-on-exit off
 }
 
+# claude (Claude Code) genauso in einer eigenen tmux-Sitzung "claude-*" starten, damit
+# agent-ping Rückmeldungen anderer Agents direkt in den Thread tippen kann. Endet mit claude.
+# Print-Aufrufe, Subcommands, kein TTY oder schon in tmux: direkt. CLAUDE_BIN überschreibt.
+claude() {
+  local bin=${CLAUDE_BIN:-${commands[claude]}} arg direct=
+  if [[ -z $bin ]]; then
+    print -u2 "claude: Binary nicht gefunden"
+    return 127
+  fi
+  if [[ -n $TMUX || ! -t 0 || ! -t 1 ]] || (( ! $+commands[tmux] )); then
+    direct=1
+  fi
+  case $1 in
+    (accept-program|agents|api-key|attach|auth|auto-mode|config|doctor|gateway|import|install|login|logout|logs|mcp|migrate-installer|plugin|plugins|purge|respawn|rm|setup-token|stop|kill|ultrareview|update|upgrade) direct=1 ;;
+  esac
+  for arg in "$@"; do
+    case $arg in
+      (-p|--print|--output-format|--output-format=*|--input-format|--input-format=*|-v|--version|-h|--help) direct=1 ;;
+    esac
+  done
+  if [[ -n $direct ]]; then
+    "$bin" "$@"
+    return
+  fi
+  local name="claude-$$-$RANDOM"
+  # Sitzungsbezogene Variablen einer umgebenden Claude-Session (z. B. aus "! claude" oder einem
+  # von Claude gestarteten tmux-Server) nicht an die neue Session vererben.
+  tmux new-session -s "$name" -- env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID \
+    -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_EXECPATH \
+    -u CLAUDE_CODE_MESSAGING_SOCKET -u CLAUDE_CODE_MESSAGING_TOKEN -u CLAUDE_CODE_SESSION_ATTENDED \
+    "$bin" "$@" \; set-option -w -t "$name" remain-on-exit off
+}
+
 if command -v brew &> /dev/null
 then 
   HB_CNF_HANDLER="$(brew --repository)/Library/Taps/homebrew/homebrew-command-not-found/handler.sh"
