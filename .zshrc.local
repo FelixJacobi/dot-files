@@ -81,6 +81,36 @@ alias cgit='ISERV_SRC_DIR="$PWD" igit'
 
 alias cdisd='cd "$ISERV_SRC_DIR"'
 
+# agy (Antigravity CLI) interaktiv in einer eigenen tmux-Sitzung "agy-*" starten.
+# So kann agent-ping (Skill agent-handoff) Pings direkt in den laufenden Thread
+# tippen. Die Sitzung endet zusammen mit agy. Print-Aufrufe, Subcommands, kein TTY
+# oder schon innerhalb von tmux: agy direkt starten. AGY_BIN überschreibt das Binary.
+agy() {
+  local bin=${AGY_BIN:-${commands[agy]}} arg direct=
+  if [[ -z $bin ]]; then
+    print -u2 "agy: Binary nicht gefunden"
+    return 127
+  fi
+  if [[ -n $TMUX || ! -t 0 || ! -t 1 ]] || (( ! $+commands[tmux] )); then
+    direct=1
+  fi
+  case $1 in
+    (acp|agent|agents|changelog|conversations|help|install|login|logout|mcp|mic-serve|models|plugin|plugins|remote-control|update|usage) direct=1 ;;
+  esac
+  for arg in "$@"; do
+    case $arg in
+      (-p|--print|--prompt|-h|--help|--version|--hub) direct=1 ;;
+    esac
+  done
+  if [[ -n $direct ]]; then
+    "$bin" "$@"
+    return
+  fi
+  local name="agy-$$-$RANDOM"
+  # Mehrere Argumente startet tmux ohne Shell, das Quoting bleibt erhalten.
+  tmux new-session -s "$name" -- "$bin" "$@" \; set-option -w -t "$name" remain-on-exit off
+}
+
 if command -v brew &> /dev/null
 then 
   HB_CNF_HANDLER="$(brew --repository)/Library/Taps/homebrew/homebrew-command-not-found/handler.sh"
