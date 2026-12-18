@@ -26,8 +26,9 @@
 #      - ~/.codex/{engram-compact-prompt.md,engram-instructions.md,auth.json,multi-auth,
 #        .hook-trust,.personality_migration,.sandbox_migration,config.toml,skills,memories,
 #        plugins/cache,plugins/.marketplace-plugin-source-staging,.tmp/marketplaces}
-#      - Creates symlinks ~/.codex/.codex -> ~/git/dot-files/.codex and
-#        ~/.codex/.agents/plugins/marketplace.json -> ~/git/stuff/agent-knowledge-base/.agents/plugins/marketplace.json
+#      - Creates symlink ~/.codex/.codex -> ~/git/dot-files/.codex and removes the legacy
+#        ~/.codex/.agents/plugins/marketplace.json link into agent-knowledge-base (the IServ
+#        marketplace is configured directly in config.toml as [marketplaces.iserv-marketplace])
 #      - Sets chmod 600 on ~/.codex/config.toml & ~/.codex/auth.json, chmod 700 on ~/.codex/multi-auth
 #      - Syncs ~/.npmrc, ~/.npm/lib/node_modules/codex-multi-auth, ~/.npm/bin/*,
 #        and ~/.local/share/applications/codex-multi-auth.desktop
@@ -216,7 +217,6 @@ for host in "${TARGETS[@]}"; do
     \"${rhome}/.codex/plugins/cache\" \
     \"${rhome}/.codex/plugins/.marketplace-plugin-source-staging\" \
     \"${rhome}/.codex/.tmp/marketplaces\" \
-    \"${rhome}/.codex/.agents/plugins\" \
     \"${rhome}/.codex/skills\" \
     \"${rhome}/.codex/memories\" \
     \"${rhome}/.codex/multi-auth\" \
@@ -360,7 +360,10 @@ EOF
       run_user "$host" "no" "cat > \"${rhome}/.codex/config.toml\" && \
         chmod 600 \"${rhome}/.codex/config.toml\" \"${rhome}/.codex/auth.json\" 2>/dev/null || true && \
         ln -sfn \"${rhome}/git/dot-files/.codex\" \"${rhome}/.codex/.codex\" && \
-        ln -sfn \"${rhome}/git/stuff/agent-knowledge-base/.agents/plugins/marketplace.json\" \"${rhome}/.codex/.agents/plugins/marketplace.json\""
+        legacy=\"${rhome}/.codex/.agents/plugins/marketplace.json\" && \
+        if [ -L \"\$legacy\" ] && [ \"\$(readlink \"\$legacy\")\" = \"${rhome}/git/stuff/agent-knowledge-base/.agents/plugins/marketplace.json\" ]; then \
+          rm -f \"\$legacy\" && rmdir --ignore-fail-on-non-empty \"${rhome}/.codex/.agents/plugins\" \"${rhome}/.codex/.agents\"; \
+        fi"
   fi
 
   run_user "$host" "no" "
