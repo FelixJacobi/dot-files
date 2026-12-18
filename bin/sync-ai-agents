@@ -188,6 +188,14 @@ setup_claude_if_installed='
 
 FAILED_HOSTS=()
 
+# Refresh the local Antigravity/Gemini copy of the knowledge-base plugin (remote hosts get it below).
+KB_PLUGIN="$SRC_HOME/git/stuff/knowledge-base-plugin/plugins/felix-memory-knowledge-base"
+if [ -d "$KB_PLUGIN" ]; then
+  log "$LOCAL_FQDN" "Refreshing local Gemini/Antigravity copy of felix-memory-knowledge-base"
+  mkdir -p "$SRC_HOME/.gemini/config/plugins/felix-memory-knowledge-base"
+  rsync -a --delete "$KB_PLUGIN/" "$SRC_HOME/.gemini/config/plugins/felix-memory-knowledge-base/"
+fi
+
 log "$LOCAL_FQDN" "Setting up Claude Code from the shared AI configuration"
 bash -c "$setup_claude_if_installed" < "$SCRIPT_DIR/setup-claude-ai"
 
@@ -316,7 +324,9 @@ EOF
   "
 
   # Remove any stale duplicate gitlab-cli plugin MCP schemas on remote host
-  run_user "$host" "no" "rm -rf \"${rhome}/.gemini/config/plugins/gitlab-cli/mcp_config.json\" \"${rhome}/.gemini/antigravity-cli/mcp/glab\" \"${rhome}/.gemini/antigravity-cli/mcp/gitlab-cli_\"*"
+  # find instead of a glob: the remote login shell may be zsh, which aborts on unmatched globs.
+  run_user "$host" "no" "rm -rf \"${rhome}/.gemini/config/plugins/gitlab-cli/mcp_config.json\" \"${rhome}/.gemini/antigravity-cli/mcp/glab\" && \
+    { find \"${rhome}/.gemini/antigravity-cli/mcp\" -maxdepth 1 -name 'gitlab-cli_*' -exec rm -rf {} + 2>/dev/null || true; }"
 
   for ag_item in mcp plugins plugin_data builtin import_manifest.json mcp_config.json antigravity-oauth-token; do
     if [ -e "$SRC_HOME/.gemini/antigravity-cli/$ag_item" ]; then
