@@ -1,5 +1,5 @@
 # We're on macOS with Homebrew
-if command -v brew &> /dev/null
+if [[ $OSTYPE == darwin* ]] && command -v brew &> /dev/null
 then
   HB_PREFIX="$(brew --prefix)"
   for BREWGNU in "$HB_PREFIX"/opt/*/libexec/gnubin "$HB_PREFIX/opt/gnu-getopt/bin" /usr/local/sbin /usr/local/bin
