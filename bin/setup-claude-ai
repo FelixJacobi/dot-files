@@ -11,8 +11,32 @@ import sys
 import tomllib
 
 
+CLAUDE_BUILTIN_COMMANDS = {
+    "code-review", "init", "loop", "review", "run", "schedule", "security-review",
+    "ship", "simplify", "steward",
+}
+
+
 def read_config(path, parse=json.loads):
     return parse(path.read_text()) if path.is_file() else {}
+
+
+def local_plugin_root(codex, marketplace, plugin):
+    """Return the plugin in a local marketplace checkout, which survives Codex cache updates."""
+    settings = codex.get("marketplaces", {}).get(marketplace, {})
+    if settings.get("source_type") != "local":
+        return None
+    source = Path(settings.get("source", "")).expanduser()
+    for manifest in (".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json"):
+        for entry in read_config(source / manifest).get("plugins", []):
+            if entry.get("name") != plugin:
+                continue
+            path = entry.get("source")
+            path = path.get("path") if isinstance(path, dict) else path
+            root = (source / path).resolve() if path else None
+            if root and root.is_relative_to(source.resolve()) and root.is_dir():
+                return root
+    return None
 
 
 def plugin_roots(home, codex):
@@ -21,6 +45,9 @@ def plugin_roots(home, codex):
         if not settings.get("enabled"):
             continue
         plugin, marketplace = key.split("@", 1)
+        if root := local_plugin_root(codex, marketplace, plugin):
+            yield root
+            continue
         versions = [path for path in (cache / marketplace / plugin).glob("*") if path.is_dir()]
         if versions:
             yield max(versions, key=lambda path: (path.stat().st_mtime, path.name))
@@ -46,6 +73,9 @@ def link_skills(sources, destination, dry_run):
         for entry in sorted(root.glob("*/SKILL.md")):
             skill = entry.parent
             name = skill.name
+            if name in CLAUDE_BUILTIN_COMMANDS:
+                # A shared skill must not shadow (or be shadowed by) a Claude Code command.
+                name = f"{namespace}-{name}"
             if name in names:
                 if entry.read_bytes() == (names[name] / "SKILL.md").read_bytes():
                     continue
