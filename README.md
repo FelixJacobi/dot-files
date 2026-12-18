@@ -7,3 +7,24 @@ If it is not described differently in this readme file you can use all these fil
 My .zshrc is based on the one of Grml. The template is taken from [here](https://github.com/grml/grml-etc-core/blob/master/etc/zsh/zshrc) and also irregulary refeshed from there.
 
 You may use this file under the terms of [GNU General Public License v2](https://www.gnu.org/licenses/old-licenses/gpl-2.0.de.html).
+
+## AI tools
+
+Run `~/bin/setup-claude-ai` to configure the local Claude Code installation from the
+existing Codex and Antigravity setup. Use `--dry-run` to preview the skill count
+and MCP server names. The setup requires Python 3.11 or later.
+
+Claude uses links to the shared skill directories, including their supporting
+files. The generated user rule points Claude to the knowledge repositories
+and local memory files. The Engram MCP entry uses the same local memory store
+as Codex and Antigravity.
+
+MCP entries are added at Claude user scope. Existing entries take precedence.
+If a source definition changes, remove its old user entry with
+`claude mcp remove --scope user <name>` and run the setup again. Authenticate
+OAuth servers from Claude's `/mcp` screen. Services provided exclusively by
+the Codex or Antigravity host need a standalone MCP server to work in Claude.
+
+`~/bin/sync-ai-agents [host...]` configures Claude on the source workstation and
+on each synced workstation that has Claude Code installed. Each workstation
+keeps its own Claude credentials and session history.

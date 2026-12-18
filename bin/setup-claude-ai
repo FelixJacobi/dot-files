@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Expose workstation AI resources to Claude Code."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tomllib
+
+
+def read_config(path, parse=json.loads):
+    return parse(path.read_text()) if path.is_file() else {}
+
+
+def plugin_roots(home, codex):
+    cache = home / ".codex/plugins/cache"
+    for key, settings in sorted(codex.get("plugins", {}).items()):
+        if not settings.get("enabled"):
+            continue
+        plugin, marketplace = key.split("@", 1)
+        versions = [path for path in (cache / marketplace / plugin).glob("*") if path.is_dir()]
+        if versions:
+            yield max(versions, key=lambda path: (path.stat().st_mtime, path.name))
+
+    gemini = home / ".gemini/config/plugins"
+    yield from sorted(path for path in gemini.glob("*") if path.is_dir())
+    agy = home / ".gemini/antigravity-cli/plugins"
+    yield from sorted(path for path in agy.glob("*") if path.is_dir())
+    # Cloud-provided plugins can still ship locally usable skill instructions.
+    for plugin in sorted((cache / "openai-curated-remote").glob("*")):
+        versions = [path for path in plugin.glob("*") if path.is_dir()]
+        if versions:
+            yield max(versions, key=lambda path: (path.stat().st_mtime, path.name))
+
+
+def link_skills(sources, destination, dry_run):
+    manifest = destination.parent / "shared-ai-skills.json"
+    previous = read_config(manifest)
+    managed = {}
+    names = {}
+    count = 0
+    for namespace, root in sources:
+        for entry in sorted(root.glob("*/SKILL.md")):
+            skill = entry.parent
+            name = skill.name
+            if name in names:
+                if entry.read_bytes() == (names[name] / "SKILL.md").read_bytes():
+                    continue
+                name = f"{namespace}-{name}"
+                number = 2
+                while name in names and entry.read_bytes() != (names[name] / "SKILL.md").read_bytes():
+                    name = f"{namespace}-{skill.name}-{number}"
+                    number += 1
+                if name in names:
+                    continue
+
+            names[name] = skill
+            link = destination / name
+            if link.is_symlink() and str(link.readlink()) == previous.get(name):
+                if link.readlink() != skill and not dry_run:
+                    link.unlink()
+                    link.symlink_to(skill, target_is_directory=True)
+            elif link.exists() or link.is_symlink():
+                print(f"Preserving existing Claude skill {name}", file=sys.stderr)
+                continue
+            elif not dry_run:
+                link.symlink_to(skill, target_is_directory=True)
+            managed[name] = str(skill)
+            count += 1
+
+    if not dry_run:
+        for name in previous.keys() - names.keys():
+            link = destination / name
+            if link.parent == destination and link.is_symlink() and str(link.readlink()) == previous[name]:
+                link.unlink()
+        manifest.write_text(json.dumps(managed, indent=2, sort_keys=True) + "\n")
+    return count
+
+
+def mcp_definition(config, base):
+    if config.get("enabled") is False or config.get("disabled"):
+        return None
+
+    url = config.get("httpUrl") or config.get("url") or config.get("serverUrl")
+    if url:
+        transport = config.get("type", "sse" if url.rstrip("/").endswith("/sse") else "http")
+        if transport not in {"http", "sse"}:
+            return None
+        server = {"type": transport, "url": url}
+        headers = dict(config.get("headers") or config.get("http_headers") or {})
+        for header, variable in (config.get("env_http_headers") or {}).items():
+            headers[header] = "${" + variable + "}"
+        if variable := config.get("bearer_token_env_var"):
+            headers["Authorization"] = "Bearer ${" + variable + "}"
+        if headers:
+            server["headers"] = headers
+        return server
+
+    command = config.get("command")
+    if not command:
+        return None
+    args = config.get("args") or []
+    if cwd := config.get("cwd"):
+        command, args = "bash", [
+            "-c", 'cd -- "$1" && shift && exec "$@"', "claude-mcp",
+            str(base / cwd), command, *args,
+        ]
+    result = {"type": "stdio", "command": command, "args": args}
+    if env := config.get("env"):
+        result["env"] = env
+    for variable in config.get("env_vars") or []:
+        result.setdefault("env", {}).setdefault(variable, "${" + variable + "}")
+    return result
+
+
+def import_servers(home, codex, plugins, claude, user_config, dry_run):
+    files = [
+        (codex.get("mcp_servers", {}), home),
+        *(
+            (read_config(path).get("mcpServers", {}), home)
+            for path in (
+                home / ".gemini/antigravity-cli/mcp_config.json",
+                home / ".gemini/config/mcp_config.json",
+                home / ".gemini/settings.json",
+            )
+        ),
+    ]
+    for plugin in plugins:
+        for filename in (".mcp.json", "mcp_config.json"):
+            config = read_config(plugin / filename)
+            files.append((config.get("mcpServers", config), plugin))
+
+    existing = read_config(user_config).get("mcpServers", {})
+    servers = {}
+    for entries, base in files:
+        for name, config in entries.items():
+            if name in servers:
+                continue
+            # Plugin-relative variables must refer to the original plugin installation.
+            config = json.loads(json.dumps(config).replace("${CLAUDE_PLUGIN_ROOT}", str(base)))
+            if definition := mcp_definition(config, base):
+                servers[name] = definition
+
+    failed = []
+    for name, definition in servers.items():
+        if name in existing or dry_run:
+            continue
+        result = subprocess.run(
+            [claude, "mcp", "add-json", "--scope", "user", name, "-"],
+            input=json.dumps(definition), text=True, capture_output=True, check=False,
+        )
+        if result.returncode:
+            failed.append(name)
+    print("Claude MCP servers available from the source configuration: " + ", ".join(sorted(servers)))
+    if failed:
+        sys.exit("Claude could not register: " + ", ".join(failed))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    home = Path.home()
+    claude = shutil.which("claude")
+    if claude is None and Path("/home/linuxbrew/.linuxbrew/bin/claude").is_file():
+        claude = "/home/linuxbrew/.linuxbrew/bin/claude"
+    if not claude and not args.dry_run:
+        sys.exit("Claude Code is required on this host.")
+
+    codex = read_config(home / ".codex/config.toml", tomllib.loads)
+    plugins = list(plugin_roots(home, codex))
+    knowledge = home / "git/stuff/knowledge-base-plugin/plugins/felix-memory-knowledge-base"
+    sources = [
+        ("codex", home / ".codex/skills"),
+        ("agy", home / ".gemini/config/skills"),
+        ("agy", home / ".gemini/antigravity-cli/skills"),
+        ("shared", home / ".agents/skills"),
+        ("knowledge", knowledge / "skills"),
+    ]
+    cache = home / ".codex/plugins/cache"
+    sources.extend(
+        (plugin.parent.name if plugin.is_relative_to(cache) else plugin.name, plugin / "skills")
+        for plugin in plugins
+    )
+    custom_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    claude_dir = Path(custom_dir).expanduser() if custom_dir else home / ".claude"
+    user_config = (claude_dir if custom_dir else home) / ".claude.json"
+    if not args.dry_run:
+        (claude_dir / "skills").mkdir(parents=True, exist_ok=True)
+        (claude_dir / "rules").mkdir(exist_ok=True)
+        (claude_dir / "rules/shared-ai-knowledge.md").write_text(
+            "# Shared AI knowledge\n\n"
+            "Use the Engram MCP server to recall project knowledge and decisions. "
+            "Search by project and read relevant observations before using them.\n\n"
+            "Load the shared knowledge-base skills for IServ and workstation conventions. "
+            "Read supporting files on demand from these locations when relevant.\n\n"
+            f"- `{knowledge / 'knowledge'}`\n"
+            f"- `{home / 'git/stuff/agent-knowledge-base'}`\n"
+            f"- `{home / '.codex/memories'}`\n"
+            f"- `{home / '.gemini/antigravity-cli/knowledge'}`\n"
+            f"- `{home / '.gemini/config/AGENTS.md'}`\n"
+            f"- `{home / '.gemini/GEMINI.md'}`\n"
+        )
+
+    print(f"Claude shared skill links: {link_skills(sources, claude_dir / 'skills', args.dry_run)}")
+    import_servers(home, codex, plugins, claude, user_config, args.dry_run)
+
+
+if __name__ == "__main__":
+    main()

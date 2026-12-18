@@ -31,7 +31,9 @@
 #      - Sets chmod 600 on ~/.codex/config.toml & ~/.codex/auth.json, chmod 700 on ~/.codex/multi-auth
 #      - Syncs ~/.npmrc, ~/.npm/lib/node_modules/codex-multi-auth, ~/.npm/bin/*,
 #        and ~/.local/share/applications/codex-multi-auth.desktop
-#   5. Syncs MCP servers, dot-files, and Knowledge Base / Marketplace repositories:
+#   5. Sets up Claude Code from the shared skills, knowledge, and MCP configuration
+#      on the source host and each target with Claude Code installed.
+#   6. Syncs MCP servers, dot-files, and Knowledge Base / Marketplace repositories:
 #      - ~/.agent/mcp/mcp-redmine, ~/.agents, ~/.config/iserv-mcp, ~/.red
 #      - Clones or pulls tracked Git repositories cleanly via Git (`git pull --ff-only`,
 #        never copying dirty working trees over Git checkouts):
@@ -41,7 +43,7 @@
 #        * ~/git/stuff/knowledge-base-plugin (git@git.jacobi-bs.de:ai/know.git)
 #        * ~/git/stuff/mcp-redmine (git@git.iserv.eu:iserv/git/ai/mcp-redmine.git)
 #        * ~/git/entwicklung/dev-docs (git@git.iserv.eu:entwicklung/dev-docs.git)
-#   6. Rewrites /home/felix.jacobi -> /home/felix in config files on remote
+#   7. Rewrites /home/felix.jacobi -> /home/felix in config files on remote
 #      hosts where the username is felix, and always uses
 #      `-o ClearAllForwardings=yes` to avoid GPG socket forwarding loops.
 #
@@ -74,6 +76,7 @@ else
 fi
 
 SRC_HOME="$HOME"
+SCRIPT_DIR="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
 LOCAL_FQDN="$(hostname -f 2>/dev/null || hostname)"
 LOCAL_SHORT="$(hostname -s 2>/dev/null || hostname)"
 
@@ -176,7 +179,21 @@ if [ -d "$SRC_HOME/.engram/.git" ]; then
   fi
 fi
 
+setup_claude_if_installed='
+  if command -v claude >/dev/null 2>&1 || [ -x /home/linuxbrew/.linuxbrew/bin/claude ]; then
+    python3 -
+  fi
+'
+
 FAILED_HOSTS=()
+
+log "$LOCAL_FQDN" "Setting up Claude Code from the shared AI configuration"
+bash -c "$setup_claude_if_installed" < "$SCRIPT_DIR/setup-claude-ai"
+
+# Register the Projectdashboard search endpoint before syncing Antigravity's MCP config.
+if command -v agy >/dev/null 2>&1; then
+  agy mcp add --type http iserv-code-search https://devmgmt.iserv.eu/iserv/projectdashboard/mcp
+fi
 
 for host in "${TARGETS[@]}"; do
   if is_local_host "$host"; then
@@ -307,6 +324,13 @@ EOF
     fi
   done
 
+  for ag_item in skills knowledge; do
+    if [ -d "$SRC_HOME/.gemini/antigravity-cli/$ag_item" ]; then
+      rsync -az --info=progress2 --inplace -e "$ssh_cmd" \
+        "$SRC_HOME/.gemini/antigravity-cli/$ag_item" "$host:${rhome}/.gemini/antigravity-cli/"
+    fi
+  done
+
   if [ -f "$SRC_HOME/.gemini/antigravity-cli/settings.json" ]; then
     sed "s|${SRC_HOME}|${rhome}|g" "$SRC_HOME/.gemini/antigravity-cli/settings.json" | \
       run_user "$host" "no" "cat > \"${rhome}/.gemini/antigravity-cli/settings.json\" && chmod 600 \"${rhome}/.gemini/antigravity-cli/antigravity-oauth-token\" 2>/dev/null || true"
@@ -428,6 +452,7 @@ EOF
         \"${rhome}/.gemini/projects.json\" \
         \"${rhome}/.gemini/trustedFolders.json\" \
         \"${rhome}/.gemini/config/extensions/extension-enablement.json\" \
+        \"${rhome}/.gemini/config/mcp_config.json\" \
         \"${rhome}/.gemini/antigravity-cli/mcp_config.json\"; do
         if [ -f \"\$f\" ]; then
           sed -i 's|${SRC_HOME}|${rhome}|g' \"\$f\"
@@ -436,6 +461,9 @@ EOF
       find \"${rhome}/.gemini/config/plugins\" -name '.ag-source.json' -exec sed -i 's|${SRC_HOME}|${rhome}|g' {} + 2>/dev/null || true
     "
   fi
+
+  log "$host" "Setting up Claude Code from the shared AI configuration"
+  run_user "$host" "no" "$setup_claude_if_installed" < "$SCRIPT_DIR/setup-claude-ai"
 
   log "$host" "AI knowledge, MCPs, and agent settings synced successfully."
 done
