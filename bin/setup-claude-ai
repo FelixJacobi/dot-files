@@ -17,6 +17,10 @@ CLAUDE_BUILTIN_COMMANDS = {
 }
 
 
+# Claude uses these through its claude.ai connectors instead of a local MCP entry.
+CLAUDE_SKIPPED_MCP_SERVERS = {"notion"}
+
+
 ENV_DEFAULTS = {"CODEX_HOME": str(Path.home() / ".codex")}
 
 
@@ -173,7 +177,7 @@ def import_servers(home, codex, plugins, claude, user_config, manifest, dry_run)
     servers = {}
     for entries, base in files:
         for name, config in entries.items():
-            if name in servers:
+            if name in servers or name.lower() in CLAUDE_SKIPPED_MCP_SERVERS:
                 continue
             # Plugin-relative variables must refer to the original plugin installation.
             config = json.loads(json.dumps(config).replace("${CLAUDE_PLUGIN_ROOT}", str(base)))
