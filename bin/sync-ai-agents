@@ -353,6 +353,8 @@ EOF
     fi
   done
   rsync -az --info=progress2 --inplace --chmod=u+w --delete -e "$ssh_cmd" "$SRC_HOME/.codex/skills/" "$host:${rhome}/.codex/skills/"
+  # Git stores objects read-only (0444); --inplace cannot rewrite them when only the mtime differs.
+  run_user "$host" "no" "chmod -R u+w \"${rhome}/.codex/memories/.git\" 2>/dev/null || true"
   rsync -az --info=progress2 --inplace --chmod=u+w --delete --exclude='.codex-baseline' -e "$ssh_cmd" "$SRC_HOME/.codex/memories/" "$host:${rhome}/.codex/memories/"
   rsync -az --info=progress2 --inplace --chmod=u+w --delete -e "$ssh_cmd" "$SRC_HOME/.codex/plugins/cache/" "$host:${rhome}/.codex/plugins/cache/"
   if [ -d "$SRC_HOME/.codex/plugins/.marketplace-plugin-source-staging" ]; then
