@@ -1,0 +1,68 @@
+#!/usr/bin/env zsh
+# Unlock the GNOME keyring "login" collection without a GUI prompter, e.g. in an
+# SSH session with key-based login, where PAM never sees the password.
+#
+# The password is sent to the running (systemd-managed) gnome-keyring-daemon over
+# D-Bus via org.gnome.keyring.InternalUnsupportedGuiltRiddenInterface
+# .UnlockWithMasterPassword. That interface is private to gnome-keyring and may
+# change in future versions.
+set -u
+uid=$(id -u)
+
+# Dot-files are used on headless servers too: only act on GNOME hosts.
+if ! (( $+commands[gnome-shell] && $+commands[gnome-keyring-daemon] )); then
+  echo "keyring-unlock: GNOME (gnome-shell, gnome-keyring-daemon) is not installed." >&2
+  exit 1
+fi
+
+# Undo a manual takeover by an earlier "gnome-keyring-daemon --unlock" run, so
+# the systemd instance owns org.freedesktop.secrets again.
+if pgrep -u "$uid" -f '^gnome-keyring-daemon --' >/dev/null; then
+  pkill -u "$uid" -f '^gnome-keyring-daemon --' && echo "Stopped manually started keyring daemon."
+  sleep 1
+fi
+if ! systemctl --user is-active --quiet gnome-keyring-daemon.service; then
+  systemctl --user start gnome-keyring-daemon.socket gnome-keyring-daemon.service || exit 1
+fi
+
+exec python3 -I -c '
+import getpass, sys
+
+try:
+    import dbus
+except ImportError:
+    sys.exit("keyring-unlock: python3-dbus is not installed.")
+
+LOGIN = dbus.ObjectPath("/org/freedesktop/secrets/collection/login")
+bus = dbus.SessionBus()
+svc = bus.get_object("org.freedesktop.secrets", "/org/freedesktop/secrets")
+props = dbus.Interface(bus.get_object("org.freedesktop.secrets", LOGIN),
+                       "org.freedesktop.DBus.Properties")
+
+def locked():
+    return bool(props.Get("org.freedesktop.Secret.Collection", "Locked"))
+
+if not locked():
+    print("Keyring is already unlocked.")
+    sys.exit(0)
+
+_, session = dbus.Interface(svc, "org.freedesktop.Secret.Service").OpenSession(
+    "plain", dbus.String("", variant_level=1))
+try:
+    pw = getpass.getpass("Keyring (login) password: ")
+except (EOFError, KeyboardInterrupt):
+    print()
+    sys.exit(1)
+
+secret = dbus.Struct((session, dbus.ByteArray(b""), dbus.ByteArray(pw.encode()), "text/plain"),
+                     signature="oayays")
+try:
+    dbus.Interface(svc, "org.gnome.keyring.InternalUnsupportedGuiltRiddenInterface") \
+        .UnlockWithMasterPassword(LOGIN, secret)
+except dbus.DBusException as e:
+    sys.exit("Unlock failed: %s" % (e.get_dbus_message() or e.get_dbus_name()))
+
+if locked():
+    sys.exit("Keyring is still locked (wrong password?).")
+print("Keyring unlocked.")
+'
