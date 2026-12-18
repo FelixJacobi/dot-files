@@ -17,6 +17,9 @@ CLAUDE_BUILTIN_COMMANDS = {
 }
 
 
+ENV_DEFAULTS = {"CODEX_HOME": str(Path.home() / ".codex")}
+
+
 def read_config(path, parse=json.loads):
     return parse(path.read_text()) if path.is_file() else {}
 
@@ -142,7 +145,10 @@ def mcp_definition(config, base):
     if env := config.get("env"):
         result["env"] = env
     for variable in config.get("env_vars") or []:
-        result.setdefault("env", {}).setdefault(variable, "${" + variable + "}")
+        # Codex sets some variables itself; Claude Code does not, so give them Codex's default.
+        default = ENV_DEFAULTS.get(variable)
+        value = "${" + variable + (f":-{default}" if default else "") + "}"
+        result.setdefault("env", {}).setdefault(variable, value)
     return result
 
 
@@ -179,10 +185,11 @@ def import_servers(home, codex, plugins, claude, user_config, dry_run):
         if name in existing or dry_run:
             continue
         result = subprocess.run(
-            [claude, "mcp", "add-json", "--scope", "user", name, "-"],
-            input=json.dumps(definition), text=True, capture_output=True, check=False,
+            [claude, "mcp", "add-json", "--scope", "user", name, json.dumps(definition)],
+            text=True, capture_output=True, check=False,
         )
         if result.returncode:
+            print(f"{name}: {(result.stderr or result.stdout).strip()}", file=sys.stderr)
             failed.append(name)
     print("Claude MCP servers available from the source configuration: " + ", ".join(sorted(servers)))
     if failed:
