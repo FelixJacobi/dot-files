@@ -28,3 +28,7 @@ the Codex or Antigravity host need a standalone MCP server to work in Claude.
 `~/bin/sync-ai-agents [host...]` configures Claude on the source workstation and
 on each synced workstation that has Claude Code installed. Each workstation
 keeps its own Claude credentials and session history.
+
+Interactive frontends survive terminal loss through the shell tmux wrappers.
+See [Codex persistence and AI-agent resume](docs/codex-tmux.md) for
+`codex-attach` and reconnecting an explicit conversation UUID.

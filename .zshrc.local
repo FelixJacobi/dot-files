@@ -81,6 +81,25 @@ alias cgit='ISERV_SRC_DIR="$PWD" igit'
 
 alias cdisd='cd "$ISERV_SRC_DIR"'
 
+# Best-effort exact resume lookup, including frontends already inside tmux.
+# Status 125 means no proven unique frontend; the caller starts normally.
+_ai_tmux_resume() {
+  [[ -t 0 && -t 1 ]] && (( $+commands[tmux] && $+commands[python3] )) || return 125
+  local helper=${AI_TMUX_RESUME_HELPER:-$HOME/git/dot-files/bin/ai-tmux-resume}
+  [[ -r $helper ]] || return 125
+  local target session window pane
+  target=$(python3 "$helper" "$@") || return 125
+  IFS=$'\t' read -r session window pane <<< "$target"
+  [[ $session == \$<-> && $window == @<-> && $pane == %<-> ]] || return 125
+  print -u2 "Vorhandenes $1-Frontend: $session / $pane"
+  tmux select-window -t "$window" && tmux select-pane -t "$pane" || return
+  if [[ -n $TMUX ]]; then
+    tmux switch-client -t "$session"
+  else
+    tmux attach-session -t "$session"
+  fi
+}
+
 # agy (Antigravity CLI) interaktiv in einer eigenen tmux-Sitzung "agy-*" starten.
 # So kann agent-ping (Skill agent-handoff) Pings direkt in den laufenden Thread
 # tippen. Die Sitzung endet zusammen mit agy. Print-Aufrufe, Subcommands, kein TTY
@@ -91,6 +110,9 @@ agy() {
     print -u2 "agy: Binary nicht gefunden"
     return 127
   fi
+  _ai_tmux_resume agy "$bin" "$@"
+  local resume_status=$?
+  (( resume_status == 125 )) || return $resume_status
   if [[ -n $TMUX || ! -t 0 || ! -t 1 ]] || (( ! $+commands[tmux] )); then
     direct=1
   fi
@@ -111,6 +133,76 @@ agy() {
   tmux new-session -s "$name" -- "$bin" "$@" \; set-option -w -t "$name" remain-on-exit off
 }
 
+# Interactive Codex frontends survive terminal loss. Reattach with codex-attach NAME.
+# Unique names prevent accidentally attaching another frontend in the same directory.
+codex-attach() {
+  local name=$1 session cwd attached activity best= best_time=-1 fallback= fallback_time=-1
+  if [[ $name == --list ]]; then
+    tmux list-sessions -F '#{session_name}: #{pane_current_path}' -f '#{m:codex-*,#{session_name}}'
+    return
+  fi
+  (( $# <= 1 )) || return 2
+  if [[ -z $name ]]; then
+    while IFS=$'\t' read -r session attached activity cwd; do
+      [[ $session == codex-* && $attached == 0 ]] || continue
+      if (( activity > fallback_time )); then
+        fallback=$session; fallback_time=$activity
+      fi
+      if [[ $cwd == $PWD ]] && (( activity > best_time )); then
+        best=$session; best_time=$activity
+      fi
+    done < <(tmux list-sessions -F $'#{session_name}\t#{session_attached}\t#{session_activity}\t#{pane_current_path}' 2>/dev/null)
+    name=${best:-$fallback}
+    [[ -n $name ]] || { print -u2 'Keine getrennte Codex-TUI vorhanden; codex-attach --list zeigt alle.'; return 1; }
+  fi
+  [[ $name == codex-* ]] || return 2
+  tmux display-message -p -t "=$name" 'Wiederanschluss: #{session_name} (#{pane_current_path})' || return
+  if [[ -n $TMUX ]]; then
+    tmux switch-client -t "=$name"
+  else
+    tmux attach-session -t "=$name"
+  fi
+}
+
+codex() {
+  local bin=${CODEX_BIN:-${commands[codex]}} arg
+  [[ -n $bin ]] || { print -u2 'codex: Binary nicht gefunden'; return 127; }
+  _ai_tmux_resume codex "$bin" "$@"
+  local resume_status=$?
+  (( resume_status == 125 )) || return $resume_status
+  if [[ -n $TMUX || ! -t 0 || ! -t 1 ]] || (( ! $+commands[tmux] )); then
+    "$bin" "$@"
+    return
+  fi
+  # Consume known global options to locate the command. Unknown options pass
+  # through directly, avoiding accidental wrapping of future batch commands.
+  local -a remaining=("$@")
+  while (( $#remaining )); do
+    case $remaining[1] in
+      (--)
+        remaining=()
+        break ;;
+      (-c|--config|-m|--model|-p|--profile|-s|--sandbox|-a|--ask-for-approval|-C|--cd|--add-dir|--enable|--disable|--local-provider|-i|--image)
+        remaining=("${remaining[@]:2}") ;;
+      (--*=*|--search|--full-auto|--dangerously-bypass-approvals-and-sandbox|--oss|--no-alt-screen)
+        remaining=("${remaining[@]:1}") ;;
+      (-*)
+        "$bin" "$@"; return ;;
+      (*) break ;;
+    esac
+  done
+  case $remaining[1] in
+    (exec|e|review|login|logout|mcp|mcp-server|app-server|app|completion|sandbox|debug|apply|a|cloud|features|help)
+      "$bin" "$@"; return ;;
+  esac
+  local name="codex-$$-$RANDOM"
+  print -u2 "Frontend wiederanhängen: codex-attach $name"
+  # env forces tmux's argv form even when Codex has no arguments.
+  # Attached tmux returns its client status, not the program's exit status.
+  tmux new-session -s "$name" -c "$PWD" -- env "$bin" "$@" \; set-option -t "$name" destroy-unattached off \; set-option -w -t "$name" remain-on-exit off
+
+}
+
 # claude (Claude Code) genauso in einer eigenen tmux-Sitzung "claude-*" starten, damit
 # agent-ping Rückmeldungen anderer Agents direkt in den Thread tippen kann. Endet mit claude.
 # Print-Aufrufe, Subcommands, kein TTY oder schon in tmux: direkt. CLAUDE_BIN überschreibt.
@@ -120,6 +212,9 @@ claude() {
     print -u2 "claude: Binary nicht gefunden"
     return 127
   fi
+  _ai_tmux_resume claude "$bin" "$@"
+  local resume_status=$?
+  (( resume_status == 125 )) || return $resume_status
   if [[ -n $TMUX || ! -t 0 || ! -t 1 ]] || (( ! $+commands[tmux] )); then
     direct=1
   fi

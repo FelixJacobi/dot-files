@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Find one live tmux frontend by agent and explicit conversation UUID.
+
+Print only tmux object IDs; exit 1 when identity is absent or ambiguous.
+Never reads transcripts, process environments or application-server state.
+"""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import uuid
+
+VALUE_OPTIONS = {
+    'codex': {'-c','--config','-m','--model','-p','--profile','-s','--sandbox','-a','--ask-for-approval','-C','--cd','--add-dir','--enable','--disable','--local-provider'},
+    'claude': {'--model','--agent','--effort','--permission-mode','--settings','--setting-sources','--system-prompt','--append-system-prompt','--debug-file','--fallback-model'},
+    'agy': {'--model','--agent','--effort','--mode','--project','--settings','--log-file','--add-dir','--prompt-interactive','-i'},
+}
+FLAGS = {
+    'codex': {'--search','--full-auto','--dangerously-bypass-approvals-and-sandbox','--dangerously-bypass-hook-trust','--oss','--no-alt-screen','--strict-config','--no-daemon','--all','--include-non-interactive','--approve-for-me'},
+    'claude': {'--dangerously-skip-permissions','--allow-dangerously-skip-permissions','--verbose','--bare','--safe-mode','--no-chrome','--chrome','--strict-mcp-config','--disable-slash-commands'},
+    'agy': {'--dangerously-skip-permissions','--no-server','--server','--sandbox','--disable-slash-commands'},
+}
+RESUME_OPTIONS = {'claude': {'-r','--resume','--session-id'}, 'agy': {'-r','--resume','--conversation'}}
+
+
+def conversation(agent, args, frontend_identity=False):
+    """Unknown grammar, names, picker modes, forks and batch modes fail closed."""
+    found = []
+    command = None
+    index = 0
+    while index < len(args):
+        token = args[index]
+        key, equal, value = token.partition('=')
+        if token == '--':
+            if agent == 'codex' and command == 'resume' and index + 1 < len(args):
+                found.append(args[index + 1])
+                break
+            return None
+        if agent == 'codex' and not token.startswith('-'):
+            if command is None:
+                if token != 'resume':
+                    return None
+                command = token
+            else:
+                found.append(token)
+                break  # Remaining positional tokens are the prompt, never options.
+        elif key == '--session-id' and not frontend_identity:
+            return None
+        elif key in RESUME_OPTIONS.get(agent, set()):
+            if not equal:
+                index += 1
+                if index == len(args):
+                    return None
+                value = args[index]
+            found.append(value)
+        elif key in VALUE_OPTIONS[agent]:
+            if not equal:
+                index += 1
+                if index == len(args):
+                    return None
+        elif token in FLAGS[agent]:
+            pass
+        else:
+            return None
+        index += 1
+    # Do not silently discard modifiers after the UUID, e.g. --fork-session/-p.
+    tail = args[index + 1:]
+    if agent == 'codex' and any(x.startswith('-') for x in tail):
+        return None
+    if len(found) != 1:
+        return None
+    try:
+        return str(uuid.UUID(found[0]))
+    except (ValueError, AttributeError):
+        return None
+
+
+def process_tree():
+    processes = {}
+    children = {}
+    for path in Path('/proc').glob('[0-9]*'):
+        try:
+            stat = (path / 'stat').read_text().rsplit(')', 1)[1].split()
+            if stat[0] == 'Z':
+                continue
+            parent = int(stat[1])
+            argv = (path / 'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
+            argv = [os.fsdecode(arg) for arg in argv]
+            processes[int(path.name)] = argv
+            children.setdefault(parent, []).append(int(path.name))
+        except (OSError, ValueError, IndexError):
+            continue
+    return processes, children
+
+
+def interactive(pid, tty):
+    try:
+        proc = Path('/proc') / str(pid)
+        stat = (proc / 'stat').read_text().rsplit(')', 1)[1].split()
+        return (int(stat[2]) > 0 and stat[2] == stat[5]
+                and os.readlink(proc / 'fd/0') == tty
+                and os.readlink(proc / 'fd/1') == tty)
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def frontend(agent, binary, root, processes, children, tty):
+    names = {'codex': {'codex'}, 'claude': {'claude'}, 'agy': {'agy','antigravity'}}[agent]
+    todo = [root]
+    while todo:
+        pid = todo.pop()
+        argv = processes.get(pid, [])
+        # Executable or script immediately following a known interpreter only.
+        offset = 1 if argv and Path(argv[0]).name in {'python3','python','node','bash','sh','zsh'} else 0
+        if len(argv) > offset:
+            executable = argv[offset]
+            if Path(executable).name in names or os.path.realpath(executable) == os.path.realpath(binary):
+                if interactive(pid, tty):
+                    yield conversation(agent, argv[offset + 1:], frontend_identity=True)
+                continue  # Do not confuse child/background agents with this frontend.
+        todo.extend(children.get(pid, []))
+
+
+def main():
+    if len(sys.argv) < 3 or sys.argv[1] not in VALUE_OPTIONS:
+        return 1
+    agent, binary, *args = sys.argv[1:]
+    target = conversation(agent, args)
+    if target is None:
+        return 1
+    command = ['tmux']
+    if os.environ.get('AI_TMUX_SOCKET'):
+        command += ['-S', os.environ['AI_TMUX_SOCKET']]
+    result = subprocess.run(command + ['list-panes','-a','-F','#{session_id}\t#{window_id}\t#{pane_id}\t#{pane_pid}\t#{pane_dead}\t#{pane_tty}'], text=True, capture_output=True)
+    if result.returncode:
+        return 1
+    processes, children = process_tree()
+    matches = set()
+    for line in result.stdout.splitlines():
+        try:
+            session, window, pane, pid, dead, tty = line.split('\t')
+            if dead == '0' and target in frontend(agent, binary, int(pid), processes, children, tty):
+                matches.add((session, window, pane))
+        except ValueError:
+            continue
+    if len(matches) != 1:
+        return 1
+    print('\t'.join(matches.pop()))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
