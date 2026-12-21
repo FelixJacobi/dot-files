@@ -199,6 +199,11 @@ fi
 log "$LOCAL_FQDN" "Setting up Claude Code from the shared AI configuration"
 bash -c "$setup_claude_if_installed" < "$SCRIPT_DIR/setup-claude-ai"
 
+log "$LOCAL_FQDN" "Installing public AI Skills and Agent Handoff"
+if ! "$SCRIPT_DIR/setup-public-ai-plugins"; then
+  FAILED_HOSTS+=("$LOCAL_FQDN")
+fi
+
 # Register the Projectdashboard search endpoint before syncing Antigravity's MCP config.
 if command -v agy >/dev/null 2>&1; then
   agy mcp add --type http iserv-code-search https://devmgmt.iserv.eu/iserv/projectdashboard/mcp
@@ -480,11 +485,17 @@ EOF
   log "$host" "Setting up Claude Code from the shared AI configuration"
   run_user "$host" "no" "$setup_claude_if_installed" < "$SCRIPT_DIR/setup-claude-ai"
 
+  log "$host" "Installing public AI Skills and Agent Handoff"
+  if ! run_user "$host" "no" "bash -s" < "$SCRIPT_DIR/setup-public-ai-plugins"; then
+    FAILED_HOSTS+=("$host")
+    continue
+  fi
+
   log "$host" "AI knowledge, MCPs, and agent settings synced successfully."
 done
 
 if [ "${#FAILED_HOSTS[@]}" -gt 0 ]; then
-  warn "SUMMARY" "Unreachable hosts skipped: ${FAILED_HOSTS[*]}"
+  warn "SUMMARY" "Hosts skipped or with failed plugin installation: ${FAILED_HOSTS[*]}"
   exit 1
 fi
 

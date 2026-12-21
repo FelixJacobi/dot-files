@@ -29,6 +29,12 @@ the Codex or Antigravity host need a standalone MCP server to work in Claude.
 on each synced workstation that has Claude Code installed. Each workstation
 keeps its own Claude credentials and session history.
 
+The sync also installs [Felix AI Skills](https://git.jacobi-bs.de/ai/skills)
+and [Agent Handoff](https://git.jacobi-bs.de/ai/agent-handoff) in the supported
+clients on each workstation. To update just those two plugins locally, run
+`bin/setup-public-ai-plugins` from this checkout. The installer uses public
+HTTPS checkouts and fetches updates without overwriting local changes.
+
 Interactive frontends survive terminal loss through the shell tmux wrappers.
 See [Codex persistence and AI-agent resume](docs/codex-tmux.md) for
 `codex-attach` and reconnecting an explicit conversation UUID.

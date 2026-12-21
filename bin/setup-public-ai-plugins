@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Login shells and SSH commands do not always share the same PATH.
+if [ -d /home/linuxbrew/.linuxbrew/bin ]; then
+  export PATH="$PATH:/home/linuxbrew/.linuxbrew/bin"
+fi
+
+for client in codex claude agy; do
+  if command -v "$client" >/dev/null 2>&1; then
+    has_client=yes
+    break
+  fi
+done
+if [ "${has_client:-no}" != yes ]; then
+  echo 'No supported AI client installed (Codex, Claude Code, Antigravity).' >&2
+  exit 1
+fi
+
+install_plugin() {
+  local project="$1" repo_name="$2" plugin="$3" marketplace="$4" plugin_path="$5"
+  local repo="$HOME/git/jacobi/$repo_name" url="https://git.jacobi-bs.de/ai/$project.git"
+  if [ ! -e "$repo" ] && [ ! -L "$repo" ]; then
+    mkdir -p "$(dirname "$repo")"
+    git clone --branch main --single-branch "$url" "$repo"
+  else
+    if [ ! -d "$repo/.git" ] || [ -n "$(git -C "$repo" status --porcelain)" ] ||
+       [ "$(git -C "$repo" branch --show-current)" != main ]; then
+      printf 'Expected a clean main checkout at %s\n' "$repo" >&2
+      return 1
+    fi
+    git -C "$repo" fetch "$url" main
+    git -C "$repo" merge --ff-only FETCH_HEAD
+    if [ "$(git -C "$repo" rev-parse HEAD)" != "$(git -C "$repo" rev-parse FETCH_HEAD)" ]; then
+      printf 'Local commits at %s prevent installation of the published version\n' "$repo" >&2
+      return 1
+    fi
+  fi
+
+  if command -v codex >/dev/null 2>&1; then
+    codex plugin marketplace add "$repo"
+    codex plugin add "$plugin@$marketplace"
+  fi
+  if command -v claude >/dev/null 2>&1; then
+    claude plugin marketplace add "$repo"
+    claude plugin install "$plugin@$marketplace" --scope user
+  fi
+  if command -v agy >/dev/null 2>&1; then
+    agy plugin install "$repo/$plugin_path"
+  fi
+
+  printf '%s installed from %s\n' "$plugin" "$(git -C "$repo" rev-parse --short HEAD)"
+}
+
+install_plugin skills ai-skills felix-ai-skills felix-ai-skills plugins/felix-ai-skills
+install_plugin agent-handoff agent-handoff agent-handoff handoff-local .
