@@ -20,9 +20,8 @@
 #      i915.enable_fbc=0`) in both GRUB_CMDLINE_LINUX_DEFAULT and
 #      GRUB_CMDLINE_LINUX in /etc/default/grub + `update-grub`.
 #   3a. Configure memory/OOM mitigation: enable `zswap` (zstd, 25%, shrinker)
-#       live and in `/etc/default/grub`, install & enable `earlyoom` with
-#       `--avoid` protection for UI/session daemons, and disable
-#       `gnome-software` autostart.
+#       live and in `/etc/default/grub`, and install & enable `earlyoom` with
+#       `--avoid` protection for UI/session daemons.
 #   4. Update & install NM-openvpn-update-systemd-resolved (`openvpn_dns_chk`
 #      `^\s*Current DNS Server:\s+` regex fix) and patch `/usr/local/lib/NetworkManager/openvpn_dns_chk`
 #      directly if the checkout is unavailable.
@@ -303,17 +302,15 @@ configure_i915_grub() {
 }
 
 # ------------------------------------------------------------------------------
-# Step 2a: Memory / OOM Mitigation (zswap, earlyoom, gnome-software autostart)
+# Step 2a: Memory / OOM Mitigation (zswap, earlyoom)
 #   - Enables zswap live (zstd with lz4 fallback, max_pool_percent=25, shrinker)
 #     and persists the parameters in /etc/default/grub + update-grub.
 #   - Installs and enables earlyoom with --avoid protection for gnome-shell,
 #     display servers, gdm, systemd, sshd, and dbus-daemon.
-#   - Disables gnome-software autostart via ~/.config/autostart override.
 # ------------------------------------------------------------------------------
 configure_memory_oom_mitigation() {
   local host="$1"
-  local rhome="$2"
-  log "$host" "Configuring zswap, earlyoom (with UI protection), and disabling gnome-software autostart"
+  log "$host" "Configuring zswap and earlyoom (with UI protection)"
   # shellcheck disable=SC2016
   run_root "$host" '
     set -e
@@ -380,15 +377,6 @@ open(p, \"w\").writelines(out)
       systemctl restart earlyoom
     fi
   '
-  run_user "$host" "no" "
-    mkdir -p \"${rhome}/.config/autostart\"
-    cat > \"${rhome}/.config/autostart/org.gnome.Software.desktop\" <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=GNOME Software
-Hidden=true
-EOF
-  "
 }
 
 # ------------------------------------------------------------------------------
@@ -1245,7 +1233,7 @@ for host in "${TARGETS[@]}"; do
 
   configure_power_settings "$host"
   configure_i915_grub "$host"
-  configure_memory_oom_mitigation "$host" "$rhome"
+  configure_memory_oom_mitigation "$host"
   configure_office_bridge "$host"
   configure_nm_openvpn_resolved "$host" "$rhome"
   configure_stsbl_keyring "$host"
