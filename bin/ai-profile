@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shlex
 import shutil
@@ -19,6 +20,44 @@ import sys
 from typing import Sequence
 
 PROFILE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+HOME_PROFILE = "home"
+
+CLAUDE_UNSET_VARS = (
+    "CLAUDECODE",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+)
+
+CODEX_VALUE_OPTS = {
+    "-c", "--config", "-m", "--model", "-p", "--profile", "-s", "--sandbox",
+    "-a", "--ask-for-approval", "-C", "--cd", "--add-dir", "--enable", "--disable",
+    "--local-provider", "-i", "--image",
+}
+CODEX_FLAGS = {
+    "--search", "--full-auto", "--dangerously-bypass-approvals-and-sandbox",
+    "--oss", "--no-alt-screen",
+}
+CODEX_DIRECT_CMDS = {
+    "exec", "e", "review", "login", "logout", "mcp", "mcp-server", "app-server",
+    "app", "completion", "sandbox", "debug", "apply", "a", "cloud", "features", "help",
+}
+CLAUDE_DIRECT_CMDS = {
+    "accept-program", "agents", "api-key", "attach", "auth", "auto-mode", "config",
+    "doctor", "gateway", "import", "install", "login", "logout", "logs", "mcp",
+    "migrate-installer", "plugin", "plugins", "purge", "respawn", "rm", "setup-token",
+    "stop", "kill", "ultrareview", "update", "upgrade",
+}
+CLAUDE_DIRECT_FLAGS = {"-p", "--print", "--output-format", "--input-format", "-v", "--version", "-h", "--help"}
+AGY_DIRECT_CMDS = {
+    "acp", "agent", "agents", "changelog", "conversations", "help", "install", "login",
+    "logout", "mcp", "mic-serve", "models", "plugin", "plugins", "remote-control", "update", "usage",
+}
+AGY_DIRECT_FLAGS = {"-p", "--print", "--prompt", "-h", "--help", "--version", "--hub"}
 
 
 @dataclass(frozen=True)
@@ -29,6 +68,7 @@ class ProviderAdapter:
     source_home: Path
     shared_entries: tuple[str, ...]
     login_args: tuple[str, ...]
+    shared_dir_entries: tuple[str, ...] = ()
 
     def auth_status(self, profile_dir: Path) -> str:
         raise NotImplementedError
@@ -67,12 +107,15 @@ def build_providers(home: Path | None = None) -> dict[str, ProviderAdapter]:
             source_home=base_home / ".codex",
             shared_entries=(
                 "config.toml",
-                "skills",
                 "plugins",
+                ".codex",
                 "engram-instructions.md",
                 "engram-compact-prompt.md",
                 "packages",
+                ".tmp/marketplaces",
+                ".tmp/plugins",
             ),
+            shared_dir_entries=("skills",),
             login_args=("login",),
         ),
         "claude": ClaudeProvider(
@@ -148,8 +191,29 @@ def sync_shared_entries(
         src = src_root / entry
         dst = profile_dir / entry
         if (src.exists() or src.is_symlink()) and not dst.exists() and not dst.is_symlink():
+            dst.parent.mkdir(parents=True, exist_ok=True)
             dst.symlink_to(src)
             linked.append(entry)
+    for entry in provider.shared_dir_entries:
+        src = src_root / entry
+        dst = profile_dir / entry
+        if not src.is_dir():
+            continue
+        if dst.is_symlink():
+            try:
+                if dst.resolve() == src.resolve():
+                    dst.unlink()
+            except OSError:
+                continue
+        if not dst.exists() and not dst.is_symlink():
+            dst.mkdir(parents=True, exist_ok=True)
+        if not dst.is_dir() or dst.is_symlink():
+            continue
+        for child in sorted(src.iterdir()):
+            child_dst = dst / child.name
+            if not child_dst.exists() and not child_dst.is_symlink():
+                child_dst.symlink_to(child)
+                linked.append(f"{entry}/{child.name}")
     return linked
 
 
@@ -168,11 +232,61 @@ def init_profile(
     return profile_dir, linked
 
 
-def build_profile_env(provider: ProviderAdapter, profile: str, profile_dir: Path) -> dict[str, str]:
+def build_profile_env(
+    provider: ProviderAdapter,
+    profile: str,
+    profile_dir: Path | None,
+) -> dict[str, str]:
     env = os.environ.copy()
-    env[provider.env_var] = str(profile_dir)
+    if profile_dir is not None:
+        env[provider.env_var] = str(profile_dir)
     env["AI_PROFILE"] = f"{provider.name}:{profile}"
     return env
+
+
+def resolve_binary(provider: ProviderAdapter) -> str:
+    return os.environ.get(f"{provider.name.upper()}_BIN") or provider.binary
+
+
+def normalize_args(provider: ProviderAdapter, args: Sequence[str]) -> list[str]:
+    result = list(args)
+    if provider.name == "agy" and result and result[0] == "resume":
+        result = result[1:]
+        if result:
+            result = ["--resume", *result]
+    return result
+
+
+def is_direct_invocation(provider: ProviderAdapter, args: Sequence[str]) -> bool:
+    if provider.name == "codex":
+        idx = 0
+        while idx < len(args):
+            tok = args[idx]
+            if tok == "--":
+                return False
+            if tok in CODEX_VALUE_OPTS:
+                idx += 2
+            elif tok.startswith("--") and "=" in tok or tok in CODEX_FLAGS:
+                idx += 1
+            elif tok.startswith("-"):
+                return True
+            else:
+                return tok in CODEX_DIRECT_CMDS
+        return False
+    if provider.name == "claude":
+        if args and args[0] in CLAUDE_DIRECT_CMDS:
+            return True
+        return any(
+            a in CLAUDE_DIRECT_FLAGS
+            or a.startswith("--output-format=")
+            or a.startswith("--input-format=")
+            for a in args
+        )
+    if provider.name == "agy":
+        if args and args[0] in AGY_DIRECT_CMDS:
+            return True
+        return any(a in AGY_DIRECT_FLAGS for a in args)
+    return False
 
 
 def strip_leading_double_dash(args: Sequence[str]) -> list[str]:
@@ -181,7 +295,16 @@ def strip_leading_double_dash(args: Sequence[str]) -> list[str]:
     return list(args)
 
 
+def _reject_home_profile(profile: str) -> bool:
+    if profile == HOME_PROFILE:
+        print("ai-profile: 'home' is the built-in default profile", file=sys.stderr)
+        return True
+    return False
+
+
 def cmd_init(args: argparse.Namespace, providers: dict[str, ProviderAdapter], base_dir: Path) -> int:
+    if _reject_home_profile(args.profile):
+        return 2
     provider = get_provider(providers, args.provider)
     profile_dir, linked = init_profile(base_dir, provider, args.profile, share=not args.no_share)
     print(f"Initialized profile {provider.name}:{args.profile} at {profile_dir}")
@@ -193,6 +316,8 @@ def cmd_init(args: argparse.Namespace, providers: dict[str, ProviderAdapter], ba
 
 
 def cmd_sync(args: argparse.Namespace, providers: dict[str, ProviderAdapter], base_dir: Path) -> int:
+    if _reject_home_profile(args.profile):
+        return 2
     provider = get_provider(providers, args.provider)
     profile_dir = get_profile_dir(base_dir, provider, args.profile)
     if not profile_dir.is_dir():
@@ -219,29 +344,91 @@ def cmd_login(args: argparse.Namespace, providers: dict[str, ProviderAdapter], b
         return 127
 
 
+def build_tmux_command(
+    provider: ProviderAdapter,
+    profile: str,
+    profile_dir: Path | None,
+    extra_args: Sequence[str],
+    session_name: str,
+    cwd: str,
+) -> list[str]:
+    cmd = ["tmux"]
+    socket = os.environ.get("AI_TMUX_SOCKET")
+    if socket:
+        cmd.extend(["-S", socket, "-f", "/dev/null"])
+    cmd.extend([
+        "new-session",
+        "-s",
+        session_name,
+        "-c",
+        cwd,
+        "--",
+        "env",
+    ])
+    if provider.name == "claude":
+        for var in CLAUDE_UNSET_VARS:
+            cmd.extend(["-u", var])
+    if profile_dir is not None:
+        cmd.append(f"{provider.env_var}={profile_dir}")
+    cmd.extend([
+        f"AI_PROFILE={provider.name}:{profile}",
+        resolve_binary(provider),
+        *extra_args,
+    ])
+    if provider.name == "codex":
+        cmd.extend([";", "set-option", "-t", session_name, "destroy-unattached", "off"])
+    cmd.extend([";", "set-option", "-w", "-t", session_name, "remain-on-exit", "off"])
+    return cmd
+
+
 def cmd_run(args: argparse.Namespace, providers: dict[str, ProviderAdapter], base_dir: Path) -> int:
     provider = get_provider(providers, args.provider)
-    profile_dir = get_profile_dir(base_dir, provider, args.profile)
-    if not profile_dir.is_dir():
-        if args.auto_init:
-            profile_dir, _ = init_profile(base_dir, provider, args.profile, share=True)
+    is_home = args.profile == HOME_PROFILE
+    profile_dir: Path | None = None
+    if not is_home:
+        profile_dir = get_profile_dir(base_dir, provider, args.profile)
+        if not profile_dir.is_dir():
+            if args.auto_init:
+                profile_dir, _ = init_profile(base_dir, provider, args.profile, share=True)
+            else:
+                print(
+                    f"ai-profile: profile not found: {provider.name}:{args.profile} "
+                    f"(run 'ai-profile init {provider.name} {args.profile}' or pass --auto-init)",
+                    file=sys.stderr,
+                )
+                return 1
         else:
-            print(
-                f"ai-profile: profile not found: {provider.name}:{args.profile} "
-                f"(run 'ai-profile init {provider.name} {args.profile}' or pass --auto-init)",
-                file=sys.stderr,
-            )
-            return 1
-    else:
-        sync_shared_entries(provider, profile_dir)
+            sync_shared_entries(provider, profile_dir)
 
     env = build_profile_env(provider, args.profile, profile_dir)
-    extra = strip_leading_double_dash(args.args)
-    cmd = [provider.binary, *extra]
+    extra = normalize_args(provider, strip_leading_double_dash(args.args))
+    binary = resolve_binary(provider)
+    use_tmux = (
+        not args.no_tmux
+        and not is_direct_invocation(provider, extra)
+        and sys.stdin.isatty()
+        and sys.stdout.isatty()
+        and not os.environ.get("TMUX")
+        and shutil.which("tmux") is not None
+    )
+    if use_tmux:
+        if is_home:
+            session_name = f"{provider.name}-{os.getpid()}-{random.randint(1000, 9999)}"
+        else:
+            session_name = f"{provider.name}-{args.profile}-{os.getpid()}-{random.randint(1000, 9999)}"
+        if provider.name == "codex":
+            print(f"Frontend wiederanhängen: codex-attach {session_name}", file=sys.stderr)
+        tmux_cmd = build_tmux_command(provider, args.profile, profile_dir, extra, session_name, os.getcwd())
+        try:
+            os.execvpe("tmux", tmux_cmd, env)
+        except FileNotFoundError:
+            pass
+
+    cmd = [binary, *extra]
     try:
-        os.execvpe(provider.binary, cmd, env)
+        os.execvpe(binary, cmd, env)
     except FileNotFoundError:
-        print(f"ai-profile: binary not found on PATH: {provider.binary}", file=sys.stderr)
+        print(f"ai-profile: binary not found on PATH: {binary}", file=sys.stderr)
         return 127
 
 
@@ -283,6 +470,10 @@ def cmd_list(args: argparse.Namespace, providers: dict[str, ProviderAdapter], ba
 
 def cmd_env(args: argparse.Namespace, providers: dict[str, ProviderAdapter], base_dir: Path) -> int:
     provider = get_provider(providers, args.provider)
+    if args.profile == HOME_PROFILE:
+        print(f"unset {provider.env_var}")
+        print(f"export AI_PROFILE={shlex.quote(f'{provider.name}:{HOME_PROFILE}')}")
+        return 0
     profile_dir = get_profile_dir(base_dir, provider, args.profile)
     print(f"export {provider.env_var}={shlex.quote(str(profile_dir))}")
     print(f"export AI_PROFILE={shlex.quote(f'{provider.name}:{args.profile}')}")
@@ -290,6 +481,8 @@ def cmd_env(args: argparse.Namespace, providers: dict[str, ProviderAdapter], bas
 
 
 def cmd_rm(args: argparse.Namespace, providers: dict[str, ProviderAdapter], base_dir: Path) -> int:
+    if _reject_home_profile(args.profile):
+        return 2
     provider = get_provider(providers, args.provider)
     provider_dir = (base_dir / provider.name).resolve()
     profile_dir = get_profile_dir(base_dir, provider, args.profile)
@@ -341,6 +534,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("provider")
     p_run.add_argument("profile")
     p_run.add_argument("--auto-init", action="store_true", help="Create profile if missing.")
+    p_run.add_argument("--no-tmux", action="store_true", help="Do not wrap interactive launch in tmux.")
     p_run.add_argument("args", nargs=argparse.REMAINDER)
 
     p_list = sub.add_parser("list", help="List configured profiles.")

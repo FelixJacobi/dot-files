@@ -100,43 +100,27 @@ _ai_tmux_resume() {
   fi
 }
 
-# agy (Antigravity CLI) interaktiv in einer eigenen tmux-Sitzung "agy-*" starten.
-# So kann agent-ping (Skill agent-handoff) Pings direkt in den laufenden Thread
-# tippen. Die Sitzung endet zusammen mit agy. Print-Aufrufe, Subcommands, kein TTY
-# oder schon innerhalb von tmux: agy direkt starten. AGY_BIN überschreibt das Binary.
-agy() {
-  local bin=${AGY_BIN:-${commands[agy]}} arg direct=
+_ai_run_home() {
+  local agent=$1 bin_var=${1:u}_BIN bin
+  shift
+  bin=${(P)bin_var:-${commands[$agent]}}
   if [[ -z $bin ]]; then
-    print -u2 "agy: Binary nicht gefunden"
+    print -u2 "$agent: Binary nicht gefunden"
     return 127
   fi
-  # agy has no native resume subcommand or no-ID resume picker.
-  # Shell convenience: a bare resume starts normally; an ID uses --resume.
-  if [[ $1 == resume ]]; then
+  if [[ $agent == agy && $1 == resume ]]; then
     shift
     (( $# == 0 )) || set -- --resume "$@"
   fi
-  _ai_tmux_resume agy "$bin" "$@"
+  _ai_tmux_resume "$agent" "$bin" "$@"
   local resume_status=$?
   (( resume_status == 125 )) || return $resume_status
-  if [[ -n $TMUX || ! -t 0 || ! -t 1 ]] || (( ! $+commands[tmux] )); then
-    direct=1
-  fi
-  case $1 in
-    (acp|agent|agents|changelog|conversations|help|install|login|logout|mcp|mic-serve|models|plugin|plugins|remote-control|update|usage) direct=1 ;;
-  esac
-  for arg in "$@"; do
-    case $arg in
-      (-p|--print|--prompt|-h|--help|--version|--hub) direct=1 ;;
-    esac
-  done
-  if [[ -n $direct ]]; then
-    "$bin" "$@"
-    return
-  fi
-  local name="agy-$$-$RANDOM"
-  # Mehrere Argumente startet tmux ohne Shell, das Quoting bleibt erhalten.
-  tmux new-session -s "$name" -- env "$bin" "$@" \; set-option -w -t "$name" remain-on-exit off
+  local helper=${AI_PROFILE_BIN:-$HOME/git/dot-files/bin/ai-profile}
+  "$helper" run "$agent" home -- "$@"
+}
+
+agy() {
+  _ai_run_home agy "$@"
 }
 
 # Interactive Codex frontends survive terminal loss. Reattach with codex-attach NAME.
@@ -171,78 +155,11 @@ codex-attach() {
 }
 
 codex() {
-  local bin=${CODEX_BIN:-${commands[codex]}} arg
-  [[ -n $bin ]] || { print -u2 'codex: Binary nicht gefunden'; return 127; }
-  _ai_tmux_resume codex "$bin" "$@"
-  local resume_status=$?
-  (( resume_status == 125 )) || return $resume_status
-  if [[ -n $TMUX || ! -t 0 || ! -t 1 ]] || (( ! $+commands[tmux] )); then
-    "$bin" "$@"
-    return
-  fi
-  # Consume known global options to locate the command. Unknown options pass
-  # through directly, avoiding accidental wrapping of future batch commands.
-  local -a remaining=("$@")
-  while (( $#remaining )); do
-    case $remaining[1] in
-      (--)
-        remaining=()
-        break ;;
-      (-c|--config|-m|--model|-p|--profile|-s|--sandbox|-a|--ask-for-approval|-C|--cd|--add-dir|--enable|--disable|--local-provider|-i|--image)
-        remaining=("${remaining[@]:2}") ;;
-      (--*=*|--search|--full-auto|--dangerously-bypass-approvals-and-sandbox|--oss|--no-alt-screen)
-        remaining=("${remaining[@]:1}") ;;
-      (-*)
-        "$bin" "$@"; return ;;
-      (*) break ;;
-    esac
-  done
-  case $remaining[1] in
-    (exec|e|review|login|logout|mcp|mcp-server|app-server|app|completion|sandbox|debug|apply|a|cloud|features|help)
-      "$bin" "$@"; return ;;
-  esac
-  local name="codex-$$-$RANDOM"
-  print -u2 "Frontend wiederanhängen: codex-attach $name"
-  # env forces tmux's argv form even when Codex has no arguments.
-  # Attached tmux returns its client status, not the program's exit status.
-  tmux new-session -s "$name" -c "$PWD" -- env "$bin" "$@" \; set-option -t "$name" destroy-unattached off \; set-option -w -t "$name" remain-on-exit off
-
+  _ai_run_home codex "$@"
 }
 
-# claude (Claude Code) genauso in einer eigenen tmux-Sitzung "claude-*" starten, damit
-# agent-ping Rückmeldungen anderer Agents direkt in den Thread tippen kann. Endet mit claude.
-# Print-Aufrufe, Subcommands, kein TTY oder schon in tmux: direkt. CLAUDE_BIN überschreibt.
 claude() {
-  local bin=${CLAUDE_BIN:-${commands[claude]}} arg direct=
-  if [[ -z $bin ]]; then
-    print -u2 "claude: Binary nicht gefunden"
-    return 127
-  fi
-  _ai_tmux_resume claude "$bin" "$@"
-  local resume_status=$?
-  (( resume_status == 125 )) || return $resume_status
-  if [[ -n $TMUX || ! -t 0 || ! -t 1 ]] || (( ! $+commands[tmux] )); then
-    direct=1
-  fi
-  case $1 in
-    (accept-program|agents|api-key|attach|auth|auto-mode|config|doctor|gateway|import|install|login|logout|logs|mcp|migrate-installer|plugin|plugins|purge|respawn|rm|setup-token|stop|kill|ultrareview|update|upgrade) direct=1 ;;
-  esac
-  for arg in "$@"; do
-    case $arg in
-      (-p|--print|--output-format|--output-format=*|--input-format|--input-format=*|-v|--version|-h|--help) direct=1 ;;
-    esac
-  done
-  if [[ -n $direct ]]; then
-    "$bin" "$@"
-    return
-  fi
-  local name="claude-$$-$RANDOM"
-  # Sitzungsbezogene Variablen einer umgebenden Claude-Session (z. B. aus "! claude" oder einem
-  # von Claude gestarteten tmux-Server) nicht an die neue Session vererben.
-  tmux new-session -s "$name" -- env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID \
-    -u CLAUDE_CODE_CHILD_SESSION -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_EXECPATH \
-    -u CLAUDE_CODE_MESSAGING_SOCKET -u CLAUDE_CODE_MESSAGING_TOKEN -u CLAUDE_CODE_SESSION_ATTENDED \
-    "$bin" "$@" \; set-option -w -t "$name" remain-on-exit off
+  _ai_run_home claude "$@"
 }
 
 if command -v brew &> /dev/null

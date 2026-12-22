@@ -59,6 +59,7 @@ class AiProfileTest(unittest.TestCase):
         )
 
     def test_init_and_sync_share_config_but_isolate_auth(self) -> None:
+        (self.codex_home / ".tmp" / "marketplaces").mkdir(parents=True)
         res = self.run_cli("init", "codex", "work")
         self.assertEqual(res.returncode, 0, res.stderr)
 
@@ -67,14 +68,33 @@ class AiProfileTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(pdir.stat().st_mode), 0o700)
         self.assertTrue((pdir / "config.toml").is_symlink())
         self.assertEqual((pdir / "config.toml").resolve(), (self.codex_home / "config.toml").resolve())
-        self.assertTrue((pdir / "skills").is_symlink())
+        self.assertTrue((pdir / "skills").is_dir())
+        self.assertFalse((pdir / "skills").is_symlink())
+        self.assertTrue((pdir / "skills" / "demo.md").is_symlink())
+        self.assertEqual(
+            (pdir / "skills" / "demo.md").resolve(),
+            (self.codex_home / "skills" / "demo.md").resolve(),
+        )
+        self.assertTrue((pdir / ".tmp" / "marketplaces").is_symlink())
         self.assertFalse((pdir / "auth.json").exists())
 
         # Add a new shared entry later and verify sync picks it up without overwriting existing
         (self.codex_home / "plugins").mkdir()
+        (self.codex_home / "skills" / "extra.md").write_text("extra\n")
         res_sync = self.run_cli("sync", "codex", "work")
         self.assertEqual(res_sync.returncode, 0, res_sync.stderr)
         self.assertTrue((pdir / "plugins").is_symlink())
+        self.assertTrue((pdir / "skills" / "extra.md").is_symlink())
+
+        # Migrate legacy top-level skills symlink to real directory with per-entry symlinks
+        legacy = self.profiles / "codex" / "legacy"
+        legacy.mkdir(parents=True)
+        (legacy / "skills").symlink_to(self.codex_home / "skills")
+        res_mig = self.run_cli("sync", "codex", "legacy")
+        self.assertEqual(res_mig.returncode, 0, res_mig.stderr)
+        self.assertTrue((legacy / "skills").is_dir())
+        self.assertFalse((legacy / "skills").is_symlink())
+        self.assertTrue((legacy / "skills" / "demo.md").is_symlink())
 
     def test_invalid_profile_name_rejected(self) -> None:
         for bad in ("../escape", "a/b", ".hidden", "has space"):
@@ -113,6 +133,44 @@ class AiProfileTest(unittest.TestCase):
         payload = json.loads(res.stdout)
         self.assertEqual(payload["CODEX_HOME"], str(self.profiles / "codex" / "work"))
         self.assertEqual(payload["AI_PROFILE"], "codex:work")
+        self.assertEqual(payload["args"], ["--model", "o3"])
+
+    def test_build_tmux_command(self) -> None:
+        from importlib.machinery import SourceFileLoader
+        from importlib.util import module_from_spec, spec_from_loader
+
+        loader = SourceFileLoader("ai_profile_mod", str(SCRIPT))
+        spec = spec_from_loader(loader.name, loader)
+        assert spec is not None
+        mod = module_from_spec(spec)
+        sys.modules[loader.name] = mod
+        loader.exec_module(mod)
+
+        providers = mod.build_providers(self.home)
+        pdir = self.profiles / "codex" / "work"
+        cmd = mod.build_tmux_command(
+            providers["codex"], "work", pdir, ["--model", "o3"], "codex-work-1-1234", "/tmp"
+        )
+        self.assertEqual(cmd[:7], ["tmux", "new-session", "-s", "codex-work-1-1234", "-c", "/tmp", "--"])
+        self.assertIn(f"CODEX_HOME={pdir}", cmd)
+        self.assertIn("AI_PROFILE=codex:work", cmd)
+        self.assertIn("destroy-unattached", cmd)
+        self.assertIn("remain-on-exit", cmd)
+
+    def test_home_profile_behavior(self) -> None:
+        self.assertEqual(self.run_cli("init", "codex", "home").returncode, 2)
+        self.assertEqual(self.run_cli("rm", "codex", "home", "--yes").returncode, 2)
+
+        res_env = self.run_cli("env", "codex", "home")
+        self.assertEqual(res_env.returncode, 0, res_env.stderr)
+        self.assertIn("unset CODEX_HOME", res_env.stdout)
+        self.assertIn("export AI_PROFILE=codex:home", res_env.stdout)
+
+        res_run = self.run_cli("run", "codex", "home", "--", "--model", "o3")
+        self.assertEqual(res_run.returncode, 0, res_run.stderr)
+        payload = json.loads(res_run.stdout)
+        self.assertIsNone(payload["CODEX_HOME"])
+        self.assertEqual(payload["AI_PROFILE"], "codex:home")
         self.assertEqual(payload["args"], ["--model", "o3"])
 
     def test_rm_preserves_symlink_targets(self) -> None:

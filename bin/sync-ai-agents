@@ -32,6 +32,7 @@
 #      - Sets chmod 600 on ~/.codex/config.toml & ~/.codex/auth.json, chmod 700 on ~/.codex/multi-auth
 #      - Syncs ~/.npmrc, ~/.npm/lib/node_modules/codex-multi-auth, ~/.npm/bin/*,
 #        and ~/.local/share/applications/codex-multi-auth.desktop
+#      - Links ~/bin/ai-profile & ~/bin/aip and syncs ai-profile auth/shared symlinks
 #   5. Sets up Claude Code from the shared skills, knowledge, and MCP configuration
 #      on the source host and each target with Claude Code installed.
 #   6. Syncs MCP servers, dot-files, and Knowledge Base / Marketplace repositories:
@@ -402,6 +403,34 @@ EOF
       run_user "$host" "no" "cat > \"${rhome}/.local/share/applications/codex-multi-auth.desktop\" && \
         chmod 700 \"${rhome}/.codex/multi-auth\" && \
         chmod 600 \"${rhome}/.codex/multi-auth/\"*.json* 2>/dev/null || true"
+  fi
+
+  log "$host" "Syncing ai-profile CLI links and profile auth/symlinks"
+  run_user "$host" "no" "
+    mkdir -p \"${rhome}/bin\"
+    if [ -x \"${rhome}/git/dot-files/bin/ai-profile\" ]; then
+      ln -sfn \"${rhome}/git/dot-files/bin/ai-profile\" \"${rhome}/bin/ai-profile\"
+      ln -sfn \"${rhome}/git/dot-files/bin/ai-profile\" \"${rhome}/bin/aip\"
+    fi
+  "
+  if [ -d "$SRC_HOME/.local/share/ai-profiles" ]; then
+    for provider_dir in "$SRC_HOME/.local/share/ai-profiles"/*; do
+      [ -d "$provider_dir" ] || continue
+      provider_name=$(basename "$provider_dir")
+      for profile_dir in "$provider_dir"/*; do
+        [ -d "$profile_dir" ] || continue
+        profile_name=$(basename "$profile_dir")
+        rprofile="${rhome}/.local/share/ai-profiles/${provider_name}/${profile_name}"
+        run_user "$host" "no" "mkdir -p \"${rprofile}\" && chmod 700 \"${rprofile}\""
+        for auth_file in auth.json .credentials.json .claude.json; do
+          if [ -f "$profile_dir/$auth_file" ]; then
+            rsync -az -e "$ssh_cmd" "$profile_dir/$auth_file" "$host:${rprofile}/"
+            run_user "$host" "no" "chmod 600 \"${rprofile}/${auth_file}\" 2>/dev/null || true"
+          fi
+        done
+        run_user "$host" "no" "if [ -x \"${rhome}/bin/ai-profile\" ]; then \"${rhome}/bin/ai-profile\" sync \"${provider_name}\" \"${profile_name}\" >/dev/null; fi"
+      done
+    done
   fi
 
   log "$host" "Syncing MCP servers and updating tracked Git repositories via git pull --ff-only"
