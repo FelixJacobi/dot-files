@@ -19,6 +19,10 @@
 #   3. Configure Intel i915 GRUB parameters (`i915.enable_psr=0 i915.enable_dc=0
 #      i915.enable_fbc=0`) in both GRUB_CMDLINE_LINUX_DEFAULT and
 #      GRUB_CMDLINE_LINUX in /etc/default/grub + `update-grub`.
+#   3a. Configure memory/OOM mitigation: enable `zswap` (zstd, 25%, shrinker)
+#       live and in `/etc/default/grub`, install & enable `earlyoom` with
+#       `--avoid` protection for UI/session daemons, and disable
+#       `gnome-software` autostart.
 #   4. Update & install NM-openvpn-update-systemd-resolved (`openvpn_dns_chk`
 #      `^\s*Current DNS Server:\s+` regex fix) and patch `/usr/local/lib/NetworkManager/openvpn_dns_chk`
 #      directly if the checkout is unavailable.
@@ -299,6 +303,95 @@ configure_i915_grub() {
 }
 
 # ------------------------------------------------------------------------------
+# Step 2a: Memory / OOM Mitigation (zswap, earlyoom, gnome-software autostart)
+#   - Enables zswap live (zstd with lz4 fallback, max_pool_percent=25, shrinker)
+#     and persists the parameters in /etc/default/grub + update-grub.
+#   - Installs and enables earlyoom with --avoid protection for gnome-shell,
+#     display servers, gdm, systemd, sshd, and dbus-daemon.
+#   - Disables gnome-software autostart via ~/.config/autostart override.
+# ------------------------------------------------------------------------------
+configure_memory_oom_mitigation() {
+  local host="$1"
+  local rhome="$2"
+  log "$host" "Configuring zswap, earlyoom (with UI protection), and disabling gnome-software autostart"
+  # shellcheck disable=SC2016
+  run_root "$host" '
+    set -e
+    if [ -e /sys/module/zswap/parameters/enabled ]; then
+      echo zstd > /sys/module/zswap/parameters/compressor 2>/dev/null || echo lz4 > /sys/module/zswap/parameters/compressor 2>/dev/null || true
+      echo 25 > /sys/module/zswap/parameters/max_pool_percent 2>/dev/null || true
+      if [ -e /sys/module/zswap/parameters/shrinker_enabled ]; then
+        echo 1 > /sys/module/zswap/parameters/shrinker_enabled 2>/dev/null || true
+      fi
+      echo 1 > /sys/module/zswap/parameters/enabled 2>/dev/null || true
+    fi
+
+    changed=0
+    target_var="GRUB_CMDLINE_LINUX_DEFAULT"
+    if ! grep -Eq "^GRUB_CMDLINE_LINUX_DEFAULT=" /etc/default/grub && grep -Eq "^GRUB_CMDLINE_LINUX=" /etc/default/grub; then
+      target_var="GRUB_CMDLINE_LINUX"
+    fi
+    for param in zswap.enabled=1 zswap.compressor=zstd zswap.max_pool_percent=25 zswap.shrinker_enabled=1; do
+      if ! grep -Eq "^GRUB_CMDLINE_LINUX(_DEFAULT)?=.*\\b${param}\\b" /etc/default/grub; then
+        sed -i -E "s/^(${target_var}=\"[^\"]*)\"/\\1 ${param}\"/" /etc/default/grub
+        changed=1
+      fi
+    done
+    if [ "$changed" -eq 1 ]; then
+      update-grub
+    fi
+
+    while fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock >/dev/null 2>&1; do
+      sleep 2
+    done
+    if ! dpkg -l earlyoom 2>/dev/null | grep -q "^ii"; then
+      NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y -qq earlyoom
+    fi
+
+    desired_args="EARLYOOM_ARGS=\"-r 3600 --avoid \x27^(gnome-shell|Xwayland|Xorg|gdm.*|systemd.*|sshd|dbus-daemon)$\x27\""
+    earlyoom_changed=0
+    if [ -f /etc/default/earlyoom ]; then
+      current_args="$(grep -E "^EARLYOOM_ARGS=" /etc/default/earlyoom | head -n 1 || true)"
+      expected_args="$(printf "%b" "$desired_args")"
+      if [ "$current_args" != "$expected_args" ]; then
+        if grep -Eq "^EARLYOOM_ARGS=" /etc/default/earlyoom; then
+          python3 -c "
+p = \"/etc/default/earlyoom\"
+lines = open(p).read().splitlines(True)
+out = []
+replaced = False
+for line in lines:
+    if line.startswith(\"EARLYOOM_ARGS=\") and not replaced:
+        out.append(\"\"\"$expected_args\"\"\" + \"\n\")
+        replaced = True
+    else:
+        out.append(line)
+open(p, \"w\").writelines(out)
+"
+        else
+          printf "%s\n" "$expected_args" >> /etc/default/earlyoom
+        fi
+        earlyoom_changed=1
+      fi
+    fi
+
+    if [ "$earlyoom_changed" -eq 1 ] || ! systemctl is-active --quiet earlyoom; then
+      systemctl enable --now earlyoom
+      systemctl restart earlyoom
+    fi
+  '
+  run_user "$host" "no" "
+    mkdir -p \"${rhome}/.config/autostart\"
+    cat > \"${rhome}/.config/autostart/org.gnome.Software.desktop\" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=GNOME Software
+Hidden=true
+EOF
+  "
+}
+
+# ------------------------------------------------------------------------------
 # Step 3: NM-openvpn-update-systemd-resolved & NM-dnr-dot (99-dnr-dot)
 #   Workaround: Pull via Git and run `make install`,
 #   plus directly patch `/usr/local/lib/NetworkManager/openvpn_dns_chk` in case
@@ -359,6 +452,42 @@ configure_nm_openvpn_resolved() {
       done
     fi
   "
+}
+
+configure_office_bridge() {
+  local host="$1"
+  is_iserv_office_workstation "$host" || return 0
+
+  log "$host" "Configuring a USB-port-independent Office bridge uplink"
+  # shellcheck disable=SC2016
+  run_root "$host" '
+    set -eu
+    nmcli connection show "Office Physical" >/dev/null
+    nmcli connection show "Office" >/dev/null
+
+    link_file=/etc/systemd/network/70-office-uplink.link
+    tmp=$(mktemp)
+    trap "rm -f -- \"$tmp\"" EXIT
+
+    # This dock provides no permanent MAC to the kernel. Match its USB device instead.
+    cat > "$tmp" <<EOF
+[Match]
+Driver=r8152
+Property=ID_VENDOR_ID=0bda ID_MODEL_ID=8153 ID_SERIAL_SHORT=111000001
+
+[Link]
+Name=office-uplink
+MACAddressPolicy=persistent
+EOF
+    if ! cmp -s "$tmp" "$link_file"; then
+      install -D -m 0644 "$tmp" "$link_file"
+      udevadm control --reload
+    fi
+
+    # The .link is applied when the adapter next appears.
+    nmcli connection modify "Office Physical" connection.interface-name office-uplink
+    nmcli connection modify "Office" connection.autoconnect-ports 1
+  '
 }
 
 # ------------------------------------------------------------------------------
@@ -1116,6 +1245,8 @@ for host in "${TARGETS[@]}"; do
 
   configure_power_settings "$host"
   configure_i915_grub "$host"
+  configure_memory_oom_mitigation "$host" "$rhome"
+  configure_office_bridge "$host"
   configure_nm_openvpn_resolved "$host" "$rhome"
   configure_stsbl_keyring "$host"
   configure_workstation_unification "$host" "$ruser" "$rhome"
