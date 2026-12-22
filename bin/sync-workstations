@@ -13,9 +13,9 @@
 #      when connecting to remote workstations to prevent GPG agent RemoteForward
 #      loops back to the origin machine; also check that ecryptfs /home/felix is
 #      mounted/unlocked before writing to user directories.
-#   2. Prevent automatic standby on posh & scary (unmask systemd sleep targets
-#      if masked, disable GNOME AC & battery sleep via gsettings for felix &
-#      Debian-gdm).
+#   2. Unify power/standby settings across all hosts (unmask systemd sleep
+#      targets if masked, never sleep on AC, suspend on battery after 15 min
+#      via gsettings for user & Debian-gdm).
 #   3. Configure Intel i915 GRUB parameters (`i915.enable_psr=0 i915.enable_dc=0
 #      i915.enable_fbc=0`) in both GRUB_CMDLINE_LINUX_DEFAULT and
 #      GRUB_CMDLINE_LINUX in /etc/default/grub + `update-grub`.
@@ -240,24 +240,20 @@ sync_local_knowledge_to_repo() {
 
 # ------------------------------------------------------------------------------
 # Step 1: Power & Standby Settings
-#   - posh & scary: ensure systemd sleep targets are unmasked AND disable GNOME
-#     AC & battery sleep for both felix and Debian-gdm
+#   - All hosts: ensure systemd sleep targets are unmasked, never suspend on AC,
+#     and suspend on battery after 15 min (900s) for both user and Debian-gdm
 # ------------------------------------------------------------------------------
 configure_power_settings() {
   local host="$1"
-  case "$host" in
-    "$SYNC_WORKSTATION_POSH_HOST"|posh*|"$SYNC_WORKSTATION_SCARY_HOST"|scary*)
-      log "$host" "Unmasking systemd sleep targets and disabling GNOME automatic suspend (AC & battery)"
-      run_root "$host" "systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target"
-      run_user "$host" "no" "dbus-run-session -- bash -c \"
-        gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'
-        gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'nothing'
-        gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 0
-        gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout 0
-      \""
-      run_root "$host" "su - Debian-gdm -s /bin/sh -c 'dbus-run-session -- gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type \"nothing\" && dbus-run-session -- gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 0 && dbus-run-session -- gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type \"nothing\" && dbus-run-session -- gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout 0' 2>/dev/null || true"
-      ;;
-  esac
+  log "$host" "Configuring unified power settings (never suspend on AC, suspend on battery after 15 min)"
+  run_root "$host" "systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target"
+  run_user "$host" "no" "dbus-run-session -- bash -c \"
+    gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'
+    gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 0
+    gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'suspend'
+    gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout 900
+  \""
+  run_root "$host" "su - Debian-gdm -s /bin/sh -c 'dbus-run-session -- gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type \"nothing\" && dbus-run-session -- gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 0 && dbus-run-session -- gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type \"suspend\" && dbus-run-session -- gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout 900' 2>/dev/null || true"
 }
 
 # ------------------------------------------------------------------------------
