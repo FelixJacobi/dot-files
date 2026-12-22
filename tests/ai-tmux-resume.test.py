@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory(prefix='ai resume test ') as folder:
             wrong='agy' if agent=='codex' else 'codex'
             if wrong=='agy':
                 assert lookup(wrong,['--conversation',ID]).returncode==1
-            command=agent+' '+('resume '+ID if agent=='codex' else '--resume '+ID)
+            command=agent+' '+('resume '+ID if agent in ('codex','agy') else '--resume '+ID)
             # An attach failure must propagate, without starting a second frontend.
             pid,fd=start('function tmux { if [[ $1 == attach-session ]]; then return 42; fi; command tmux -S "$AI_TMUX_SOCKET" "$@"; }; '+command)
             assert finish(pid,fd)==42
@@ -133,6 +133,25 @@ with tempfile.TemporaryDirectory(prefix='ai resume test ') as folder:
         fallback=tmux('list-clients','-F','#{session_name}').stdout.strip()
         assert calls()[-1][2]==['resume',OTHER]
         tmux('send-keys','-t',fallback,'0','Enter'); assert finish(pid,fd)==0
+        # Unmatched explicit IDs/options reach the native process byte-for-byte.
+        for agent,args in [('agy',['resume',OTHER]),('agy',['--model','model with spaces','--resume',OTHER]),('codex',['--model','model with spaces','resume',OTHER]),('claude',['-r',OTHER])]:
+            before=len(calls()); pid,fd=start(shlex.join([agent,*args]))
+            wait(lambda: len(calls())==before+1)
+            target=tmux('list-clients','-F','#{session_name}').stdout.strip()
+            expected=['--resume',*args[1:]] if agent=='agy' and args[0]=='resume' else args
+            assert calls()[-1][2]==expected, (agent,args,calls()[-1])
+            tmux('send-keys','-t',target,'0','Enter'); assert finish(pid,fd)==0
+            # Existing tmux/noninteractive fallbacks keep the same argv and exit.
+            result=subprocess.run(['zsh','-f','-c',prelude+shlex.join([agent,*args]),'test',str(functions)],env=env | {'DIRECT':'1','TMUX':'test-parent'},capture_output=True)
+            assert result.returncode==7
+            assert calls()[-1][2]==expected
+        # Bare resume/picker arguments are preserved when no unique target is known.
+        for agent, bare in [('agy','resume'),('agy','-r'),('agy','--resume'),('agy','--conversation'),('codex','resume'),('claude','-r'),('claude','--resume')]:
+            before=len(calls()); pid,fd=start(agent+' '+bare)
+            wait(lambda: len(calls())==before+1)
+            target=tmux('list-clients','-F','#{session_name}').stdout.strip()
+            assert calls()[-1][2]==([] if agent=='agy' and bare=='resume' else [bare]), (agent,bare,calls()[-1])
+            tmux('send-keys','-t',target,'0','Enter'); assert finish(pid,fd)==0
         # Redirection/no-TTY never reconnects, and retains each CLI's status.
         for agent,args in resume.items():
             result=subprocess.run(['zsh','-f','-c',prelude+shlex.join([agent,*args]),'test',str(functions)],env=env | {'DIRECT':'1'},capture_output=True)

@@ -110,6 +110,12 @@ agy() {
     print -u2 "agy: Binary nicht gefunden"
     return 127
   fi
+  # agy has no native resume subcommand or no-ID resume picker.
+  # Shell convenience: a bare resume starts normally; an ID uses --resume.
+  if [[ $1 == resume ]]; then
+    shift
+    (( $# == 0 )) || set -- --resume "$@"
+  fi
   _ai_tmux_resume agy "$bin" "$@"
   local resume_status=$?
   (( resume_status == 125 )) || return $resume_status
@@ -130,7 +136,7 @@ agy() {
   fi
   local name="agy-$$-$RANDOM"
   # Mehrere Argumente startet tmux ohne Shell, das Quoting bleibt erhalten.
-  tmux new-session -s "$name" -- "$bin" "$@" \; set-option -w -t "$name" remain-on-exit off
+  tmux new-session -s "$name" -- env "$bin" "$@" \; set-option -w -t "$name" remain-on-exit off
 }
 
 # Interactive Codex frontends survive terminal loss. Reattach with codex-attach NAME.

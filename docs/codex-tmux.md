@@ -70,3 +70,10 @@ local executable symlink. `AI_TMUX_RESUME_HELPER` overrides that location.
 socket. Run `python3 tests/ai-tmux-resume.test.py` for all three agents' exact
 matching, same-PID reattachment, headless exclusion, ambiguous/missing fallback,
 inside-tmux switching and attachment-error checks.
+
+Resume selectors keep their native meaning: `codex resume` and `claude --resume`
+retain their pickers. `--last`, `--continue`, names and unknown selectors pass
+through unchanged when the helper cannot prove a unique UUID and live frontend.
+Antigravity 1.6 has no `resume` subcommand or no-ID resume picker: the shell
+convenience `agy resume ID` maps to `agy --resume ID`; `agy resume` starts a
+normal agent. Native `agy --resume` / `-r` arguments otherwise remain unchanged.
