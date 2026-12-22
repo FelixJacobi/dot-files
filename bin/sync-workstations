@@ -770,6 +770,87 @@ EOF
   run_user "$host" "no" "xdg-mime default me.mitya57.ReText.desktop text/markdown text/x-markdown 2>/dev/null || true"
 }
 
+configure_chatgpt_desktop() {
+  local host="$1"
+  log "$host" "Checking ChatGPT desktop app"
+  # Expand variables on the target workstation.
+  # shellcheck disable=SC2016
+  run_root "$host" '
+    set -e
+    . /etc/os-release
+    case "${ID:-}:${VERSION_ID:-}" in
+      debian:13|ubuntu:24.04|ubuntu:26.04) ;;
+      *) exit 0 ;;
+    esac
+
+    architecture=$(dpkg --print-architecture)
+    case "$architecture" in
+      amd64|arm64) ;;
+      *) exit 0 ;;
+    esac
+
+    if dpkg-query -W -f="\${db:Status-Status}\n" chatgpt 2>/dev/null | grep -qx installed; then
+      exit 0
+    fi
+
+    # The official package configures the signed APT repository for updates.
+    package_dir=$(mktemp -d)
+    trap "rm -rf -- \"\$package_dir\"" EXIT
+    chmod 0755 "$package_dir"
+    package="chatgpt_${architecture}.deb"
+    curl -fsSL --proto "=https" --retry 3 \
+      -o "$package_dir/$package" \
+      "https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/$package"
+    NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y "$package_dir/$package"
+  '
+}
+
+configure_claude_desktop() {
+  local host="$1"
+  log "$host" "Checking Claude desktop app"
+  # Expand variables on the target workstation.
+  # shellcheck disable=SC2016
+  run_root "$host" '
+    set -e
+    . /etc/os-release
+    case "${ID:-}" in
+      debian) minimum_version=12 ;;
+      ubuntu) minimum_version=22.04 ;;
+      *) exit 0 ;;
+    esac
+    dpkg --compare-versions "${VERSION_ID:-0}" ge "$minimum_version" || exit 0
+
+    case "$(dpkg --print-architecture)" in
+      amd64|arm64) ;;
+      *) exit 0 ;;
+    esac
+
+    if dpkg-query -W -f="\${db:Status-Status}\n" claude-desktop 2>/dev/null | grep -qx installed; then
+      exit 0
+    fi
+
+    key_file=$(mktemp)
+    trap "rm -f -- \"\$key_file\"" EXIT
+    curl -fsSL --proto "=https" --retry 3 \
+      -o "$key_file" https://downloads.claude.ai/claude-desktop/key.asc
+    key_metadata=$(gpg --batch --show-keys --with-colons "$key_file")
+    fingerprints=$(printf "%s\n" "$key_metadata" | awk -F: "\$1 == \"pub\" { primary = 1 } \$1 == \"fpr\" && primary { print \$10; primary = 0 }")
+    if [ "$fingerprints" != "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE" ]; then
+      echo "Unexpected Claude Desktop APT signing key fingerprint." >&2
+      exit 1
+    fi
+
+    keyring=/usr/share/keyrings/claude-desktop-archive-keyring.asc
+    install -m 0644 "$key_file" "$keyring"
+    printf "deb [arch=amd64,arm64 signed-by=%s] https://downloads.claude.ai/claude-desktop/apt/stable stable main\n" "$keyring" \
+      > /etc/apt/sources.list.d/claude-desktop.list
+    apt-get update -qq -o APT::Update::Error-Mode=any \
+      -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/claude-desktop.list \
+      -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=false
+    NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y --install-recommends claude-desktop
+  '
+}
+
 # ------------------------------------------------------------------------------
 # Step 4: onedrive.service user unit guard & corrupted hash repair
 #   Workarounds included:
@@ -1228,6 +1309,8 @@ for host in "${TARGETS[@]}"; do
   configure_nm_openvpn_resolved "$host" "$rhome"
   configure_stsbl_keyring "$host"
   configure_workstation_unification "$host" "$ruser" "$rhome"
+  configure_chatgpt_desktop "$host"
+  configure_claude_desktop "$host"
   configure_onedrive_guard "$host" "$ruser" "$rhome"
   configure_disable_openssh_agent "$host" "$rhome"
   configure_gnome_extensions "$host" "$rhome"
