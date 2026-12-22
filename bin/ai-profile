@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""Manage parallel AI CLI profiles with isolated auth/runtime state.
+
+Supports Codex today and provides prepared adapters for Claude and agy.
+Shared config/skills/plugins are symlinked from the provider's default home
+so auth tokens, sessions, SQLite databases, and locks remain isolated per profile.
+"""
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import sys
+from typing import Sequence
+
+PROFILE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+
+
+@dataclass(frozen=True)
+class ProviderAdapter:
+    name: str
+    binary: str
+    env_var: str
+    source_home: Path
+    shared_entries: tuple[str, ...]
+    login_args: tuple[str, ...]
+
+    def auth_status(self, profile_dir: Path) -> str:
+        raise NotImplementedError
+
+
+class CodexProvider(ProviderAdapter):
+    def auth_status(self, profile_dir: Path) -> str:
+        auth_file = profile_dir / "auth.json"
+        try:
+            if auth_file.is_file() and auth_file.stat().st_size > 0:
+                return "authenticated"
+        except OSError:
+            pass
+        return "not logged in"
+
+
+class ClaudeProvider(ProviderAdapter):
+    def auth_status(self, profile_dir: Path) -> str:
+        if (profile_dir / ".credentials.json").exists() or (profile_dir / ".claude.json").exists():
+            return "authenticated"
+        return "not logged in"
+
+
+class AgyProvider(ProviderAdapter):
+    def auth_status(self, profile_dir: Path) -> str:
+        return "prepared (experimental)"
+
+
+def build_providers(home: Path | None = None) -> dict[str, ProviderAdapter]:
+    base_home = home or Path.home()
+    return {
+        "codex": CodexProvider(
+            name="codex",
+            binary="codex",
+            env_var="CODEX_HOME",
+            source_home=base_home / ".codex",
+            shared_entries=(
+                "config.toml",
+                "skills",
+                "plugins",
+                "engram-instructions.md",
+                "engram-compact-prompt.md",
+                "packages",
+            ),
+            login_args=("login",),
+        ),
+        "claude": ClaudeProvider(
+            name="claude",
+            binary="claude",
+            env_var="CLAUDE_CONFIG_DIR",
+            source_home=base_home / ".claude",
+            shared_entries=(
+                "settings.json",
+                "CLAUDE.md",
+                "skills",
+                "commands",
+                "agents",
+                "hooks",
+                "plugins",
+            ),
+            login_args=("auth", "login"),
+        ),
+        "agy": AgyProvider(
+            name="agy",
+            binary="agy",
+            env_var="ANTIGRAVITY_HOME",
+            source_home=base_home / ".gemini" / "antigravity-cli",
+            shared_entries=(),
+            login_args=(),
+        ),
+    }
+
+
+def get_base_dir() -> Path:
+    custom = os.environ.get("AI_PROFILES_DIR")
+    if custom:
+        return Path(custom).expanduser()
+    xdg_data = os.environ.get("XDG_DATA_HOME")
+    if xdg_data:
+        return Path(xdg_data).expanduser() / "ai-profiles"
+    return Path.home() / ".local" / "share" / "ai-profiles"
+
+
+def validate_profile_name(name: str) -> str:
+    if not PROFILE_NAME_RE.match(name):
+        print(
+            f"ai-profile: invalid profile name {name!r} "
+            "(must match ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$)",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    return name
+
+
+def get_provider(providers: dict[str, ProviderAdapter], name: str) -> ProviderAdapter:
+    provider = providers.get(name)
+    if provider is None:
+        valid = ", ".join(sorted(providers))
+        print(f"ai-profile: unknown provider {name!r} (choose from: {valid})", file=sys.stderr)
+        raise SystemExit(2)
+    return provider
+
+
+def get_profile_dir(base_dir: Path, provider: ProviderAdapter, profile: str) -> Path:
+    validate_profile_name(profile)
+    return base_dir / provider.name / profile
+
+
+def sync_shared_entries(
+    provider: ProviderAdapter,
+    profile_dir: Path,
+    source_home: Path | None = None,
+) -> list[str]:
+    src_root = source_home if source_home is not None else provider.source_home
+    linked: list[str] = []
+    for entry in provider.shared_entries:
+        src = src_root / entry
+        dst = profile_dir / entry
+        if (src.exists() or src.is_symlink()) and not dst.exists() and not dst.is_symlink():
+            dst.symlink_to(src)
+            linked.append(entry)
+    return linked
+
+
+def init_profile(
+    base_dir: Path,
+    provider: ProviderAdapter,
+    profile: str,
+    *,
+    share: bool = True,
+) -> tuple[Path, list[str]]:
+    profile_dir = get_profile_dir(base_dir, provider, profile)
+    profile_dir.parent.mkdir(parents=True, exist_ok=True)
+    profile_dir.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(profile_dir, 0o700)
+    linked = sync_shared_entries(provider, profile_dir) if share else []
+    return profile_dir, linked
+
+
+def build_profile_env(provider: ProviderAdapter, profile: str, profile_dir: Path) -> dict[str, str]:
+    env = os.environ.copy()
+    env[provider.env_var] = str(profile_dir)
+    env["AI_PROFILE"] = f"{provider.name}:{profile}"
+    return env
+
+
+def strip_leading_double_dash(args: Sequence[str]) -> list[str]:
+    if args and args[0] == "--":
+        return list(args[1:])
+    return list(args)
+
+
+def cmd_init(args: argparse.Namespace, providers: dict[str, ProviderAdapter], base_dir: Path) -> int:
+    provider = get_provider(providers, args.provider)
+    profile_dir, linked = init_profile(base_dir, provider, args.profile, share=not args.no_share)
+    print(f"Initialized profile {provider.name}:{args.profile} at {profile_dir}")
+    if linked:
+        print(f"Linked shared entries: {', '.join(linked)}")
+    if provider.login_args:
+        print(f"Next step: ai-profile login {provider.name} {args.profile}")
+    return 0
+
+
+def cmd_sync(args: argparse.Namespace, providers: dict[str, ProviderAdapter], base_dir: Path) -> int:
+    provider = get_provider(providers, args.provider)
+    profile_dir = get_profile_dir(base_dir, provider, args.profile)
+    if not profile_dir.is_dir():
+        print(f"ai-profile: profile not found: {provider.name}:{args.profile}", file=sys.stderr)
+        return 1
+    linked = sync_shared_entries(provider, profile_dir)
+    if linked:
+        print(f"Linked shared entries: {', '.join(linked)}")
+    else:
+        print("All available shared entries are already linked.")
+    return 0
+
+
+def cmd_login(args: argparse.Namespace, providers: dict[str, ProviderAdapter], base_dir: Path) -> int:
+    provider = get_provider(providers, args.provider)
+    profile_dir, _ = init_profile(base_dir, provider, args.profile, share=True)
+    env = build_profile_env(provider, args.profile, profile_dir)
+    extra = strip_leading_double_dash(args.args)
+    cmd = [provider.binary, *provider.login_args, *extra]
+    try:
+        os.execvpe(provider.binary, cmd, env)
+    except FileNotFoundError:
+        print(f"ai-profile: binary not found on PATH: {provider.binary}", file=sys.stderr)
+        return 127
+
+
+def cmd_run(args: argparse.Namespace, providers: dict[str, ProviderAdapter], base_dir: Path) -> int:
+    provider = get_provider(providers, args.provider)
+    profile_dir = get_profile_dir(base_dir, provider, args.profile)
+    if not profile_dir.is_dir():
+        if args.auto_init:
+            profile_dir, _ = init_profile(base_dir, provider, args.profile, share=True)
+        else:
+            print(
+                f"ai-profile: profile not found: {provider.name}:{args.profile} "
+                f"(run 'ai-profile init {provider.name} {args.profile}' or pass --auto-init)",
+                file=sys.stderr,
+            )
+            return 1
+    else:
+        sync_shared_entries(provider, profile_dir)
+
+    env = build_profile_env(provider, args.profile, profile_dir)
+    extra = strip_leading_double_dash(args.args)
+    cmd = [provider.binary, *extra]
+    try:
+        os.execvpe(provider.binary, cmd, env)
+    except FileNotFoundError:
+        print(f"ai-profile: binary not found on PATH: {provider.binary}", file=sys.stderr)
+        return 127
+
+
+def cmd_list(args: argparse.Namespace, providers: dict[str, ProviderAdapter], base_dir: Path) -> int:
+    selected = (
+        [get_provider(providers, args.provider)]
+        if args.provider
+        else [providers[name] for name in sorted(providers)]
+    )
+    rows: list[dict[str, str]] = []
+    for provider in selected:
+        provider_dir = base_dir / provider.name
+        if not provider_dir.is_dir():
+            continue
+        for entry in sorted(provider_dir.iterdir()):
+            if not entry.is_dir() or not PROFILE_NAME_RE.match(entry.name):
+                continue
+            rows.append(
+                {
+                    "provider": provider.name,
+                    "profile": entry.name,
+                    "status": provider.auth_status(entry),
+                    "path": str(entry),
+                }
+            )
+
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+
+    if not rows:
+        print("No profiles found.")
+        return 0
+
+    for row in rows:
+        print(f"{row['provider']:<8} {row['profile']:<20} {row['status']:<24} {row['path']}")
+    return 0
+
+
+def cmd_env(args: argparse.Namespace, providers: dict[str, ProviderAdapter], base_dir: Path) -> int:
+    provider = get_provider(providers, args.provider)
+    profile_dir = get_profile_dir(base_dir, provider, args.profile)
+    print(f"export {provider.env_var}={shlex.quote(str(profile_dir))}")
+    print(f"export AI_PROFILE={shlex.quote(f'{provider.name}:{args.profile}')}")
+    return 0
+
+
+def cmd_rm(args: argparse.Namespace, providers: dict[str, ProviderAdapter], base_dir: Path) -> int:
+    provider = get_provider(providers, args.provider)
+    provider_dir = (base_dir / provider.name).resolve()
+    profile_dir = get_profile_dir(base_dir, provider, args.profile)
+    if not profile_dir.exists() and not profile_dir.is_symlink():
+        print(f"ai-profile: profile not found: {provider.name}:{args.profile}", file=sys.stderr)
+        return 1
+
+    resolved_profile = profile_dir.resolve()
+    if resolved_profile.parent != provider_dir:
+        print(
+            f"ai-profile: refusing to remove path outside {provider_dir}: {resolved_profile}",
+            file=sys.stderr,
+        )
+        return 2
+
+    if not args.yes:
+        reply = input(f"Remove profile {provider.name}:{args.profile} at {profile_dir}? [y/N] ")
+        if reply.strip().lower() not in {"y", "yes"}:
+            print("Aborted.")
+            return 1
+
+    shutil.rmtree(profile_dir)
+    print(f"Removed profile {provider.name}:{args.profile}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="ai-profile",
+        description="Run parallel AI CLI accounts with isolated auth/runtime state.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_init = sub.add_parser("init", help="Create a profile directory and symlink shared config.")
+    p_init.add_argument("provider")
+    p_init.add_argument("profile")
+    p_init.add_argument("--no-share", action="store_true", help="Do not symlink shared entries.")
+
+    p_sync = sub.add_parser("sync", help="Symlink any missing shared entries into a profile.")
+    p_sync.add_argument("provider")
+    p_sync.add_argument("profile")
+
+    p_login = sub.add_parser("login", help="Log into a profile (auto-initializes if missing).")
+    p_login.add_argument("provider")
+    p_login.add_argument("profile")
+    p_login.add_argument("args", nargs=argparse.REMAINDER)
+
+    p_run = sub.add_parser("run", help="Run the provider CLI using the given profile.")
+    p_run.add_argument("provider")
+    p_run.add_argument("profile")
+    p_run.add_argument("--auto-init", action="store_true", help="Create profile if missing.")
+    p_run.add_argument("args", nargs=argparse.REMAINDER)
+
+    p_list = sub.add_parser("list", help="List configured profiles.")
+    p_list.add_argument("provider", nargs="?")
+    p_list.add_argument("--json", action="store_true", help="Output JSON.")
+
+    p_env = sub.add_parser("env", help="Print shell export commands for a profile.")
+    p_env.add_argument("provider")
+    p_env.add_argument("profile")
+
+    p_rm = sub.add_parser("rm", help="Remove a profile (shared symlink targets are preserved).")
+    p_rm.add_argument("provider")
+    p_rm.add_argument("profile")
+    p_rm.add_argument("--yes", "-y", action="store_true", help="Skip confirmation prompt.")
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    providers = build_providers()
+    base_dir = get_base_dir()
+
+    handlers = {
+        "init": cmd_init,
+        "sync": cmd_sync,
+        "login": cmd_login,
+        "run": cmd_run,
+        "list": cmd_list,
+        "env": cmd_env,
+        "rm": cmd_rm,
+    }
+    return handlers[args.command](args, providers, base_dir)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
