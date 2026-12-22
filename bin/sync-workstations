@@ -340,14 +340,16 @@ configure_memory_oom_mitigation() {
       expected_args="$(printf "%b" "$desired_args")"
       if [ "$current_args" != "$expected_args" ]; then
         if grep -Eq "^EARLYOOM_ARGS=" /etc/default/earlyoom; then
-          python3 -c "
+          EXPECTED_ARGS="$expected_args" python3 -c "
+import os
 p = \"/etc/default/earlyoom\"
+expected = os.environ[\"EXPECTED_ARGS\"] + \"\n\"
 lines = open(p).read().splitlines(True)
 out = []
 replaced = False
 for line in lines:
     if line.startswith(\"EARLYOOM_ARGS=\") and not replaced:
-        out.append(\"\"\"$expected_args\"\"\" + \"\n\")
+        out.append(expected)
         replaced = True
     else:
         out.append(line)
