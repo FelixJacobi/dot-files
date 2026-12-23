@@ -104,7 +104,7 @@
 
 # zsh profiling
 # just execute 'ZSH_PROFILE_RC=1 zsh' and run 'zprof' to get the details
-if [[ $ZSH_PROFILE_RC -gt 0 ]] ; then
+if [[ ${ZSH_PROFILE_RC:-0} -gt 0 ]] ; then
     zmodload zsh/zprof
 fi
 
@@ -415,9 +415,6 @@ setopt noglobdots
 
 # use zsh style word splitting
 setopt noshwordsplit
-
-# don't error out when unset parameters are used
-setopt unset
 
 # setting some default values
 NOCOR=${NOCOR:-0}
@@ -852,7 +849,7 @@ function grmlcomp () {
     # with commands that provide a --help option with "standard" gnu-like output.)
     for compcom in cp deborphan df feh fetchipac gpasswd head hnb ipacsum mv \
                    pal stow uname ; do
-        [[ -z ${_comps[$compcom]} ]] && compdef _gnu_generic ${compcom}
+        [[ -z ${_comps[$compcom]:-} ]] && compdef _gnu_generic ${compcom}
     done; unset compcom
 
     # see upgrade function in this file
@@ -979,21 +976,21 @@ function accept-line () {
     alcontext='default'
     buf="${BUFFER}"
     cmdline=(${(z)BUFFER})
-    com="${cmdline[1]}"
+    com="${cmdline[1]:-}"
     fname="_${com}"
 
     Accept-Line 'preprocess'
 
     zstyle -t ":acceptline:${alcontext}" rehash \
-        && [[ -z ${commands[$com]} ]]           \
+        && [[ -z ${commands[$com]:-} ]]           \
         && rehash
 
     if    [[ -n ${com}               ]] \
-       && [[ -n ${reswords[(r)$com]} ]] \
-       || [[ -n ${aliases[$com]}     ]] \
-       || [[ -n ${functions[$com]}   ]] \
-       || [[ -n ${builtins[$com]}    ]] \
-       || [[ -n ${commands[$com]}    ]] ; then
+       && [[ -n ${reswords[(r)$com]:-} ]] \
+       || [[ -n ${aliases[$com]:-}     ]] \
+       || [[ -n ${functions[$com]:-}   ]] \
+       || [[ -n ${builtins[$com]:-}    ]] \
+       || [[ -n ${commands[$com]:-}    ]] ; then
 
         # there is something sensible to execute, just do it.
         alcontext='normal'
@@ -1004,7 +1001,7 @@ function accept-line () {
 
     if    [[ -o correct              ]] \
        || [[ -o correctall           ]] \
-       && [[ -n ${functions[$fname]} ]] ; then
+       && [[ -n ${functions[$fname]:-} ]] ; then
 
         # nothing there to execute but there is a function called
         # _command_name; a completion widget. Makes no sense to
@@ -1419,17 +1416,17 @@ fi
 
 typeset -A key
 key=(
-    Home     "${terminfo[khome]}"
-    End      "${terminfo[kend]}"
-    Insert   "${terminfo[kich1]}"
-    Delete   "${terminfo[kdch1]}"
-    Up       "${terminfo[kcuu1]}"
-    Down     "${terminfo[kcud1]}"
-    Left     "${terminfo[kcub1]}"
-    Right    "${terminfo[kcuf1]}"
-    PageUp   "${terminfo[kpp]}"
-    PageDown "${terminfo[knp]}"
-    BackTab  "${terminfo[kcbt]}"
+    Home     "${terminfo[khome]:-}"
+    End      "${terminfo[kend]:-}"
+    Insert   "${terminfo[kich1]:-}"
+    Delete   "${terminfo[kdch1]:-}"
+    Up       "${terminfo[kcuu1]:-}"
+    Down     "${terminfo[kcud1]:-}"
+    Left     "${terminfo[kcub1]:-}"
+    Right    "${terminfo[kcuf1]:-}"
+    PageUp   "${terminfo[kpp]:-}"
+    PageDown "${terminfo[knp]:-}"
+    BackTab  "${terminfo[kcbt]:-}"
 )
 
 # Guidelines for adding key bindings:
@@ -1691,7 +1688,7 @@ function chpwd_profiles () {
     return 0
 }
 
-chpwd_functions=( ${chpwd_functions} chpwd_profiles )
+chpwd_functions+=( chpwd_profiles )
 
 fi # is433
 
@@ -1878,7 +1875,7 @@ fi
 }
 
 # set variable debian_chroot if running in a chroot with /etc/debian_chroot
-if [[ -z "$debian_chroot" ]] && [[ -r /etc/debian_chroot ]] ; then
+if [[ -z "${debian_chroot:-}" ]] && [[ -r /etc/debian_chroot ]] ; then
     debian_chroot=$(</etc/debian_chroot)
 fi
 
@@ -2456,9 +2453,9 @@ if is437; then
     fi
 
     # Finally enable one of the prompts.
-    if [[ -n $GRML_CHROOT ]]; then
+    if [[ -n ${GRML_CHROOT:-} ]]; then
         prompt grml-chroot
-    elif [[ $GRMLPROMPT -gt 0 ]]; then
+    elif [[ ${GRMLPROMPT:-0} -gt 0 ]]; then
         prompt grml-large
     else
         prompt grml
@@ -2500,8 +2497,8 @@ function grml_reset_screen_title () {
 
 function grml_vcs_to_screen_title () {
     if [[ $TERM == screen* ]] ; then
-        if [[ -n ${vcs_info_msg_1_} ]] ; then
-            ESC_print ${vcs_info_msg_1_}
+        if [[ -n ${vcs_info_msg_1_:-} ]] ; then
+            ESC_print ${vcs_info_msg_1_:-}
         else
             ESC_print "zsh"
         fi
@@ -2510,7 +2507,7 @@ function grml_vcs_to_screen_title () {
 
 function grml_maintain_name () {
     # set hostname if not running on host with name 'grml'
-    if [[ -n "$HOSTNAME" ]] && [[ "$HOSTNAME" != $(hostname) ]] ; then
+    if [[ -n "${HOSTNAME:-}" ]] && [[ "$HOSTNAME" != $(hostname) ]] ; then
        NAME="@$HOSTNAME"
     fi
 }
@@ -2519,7 +2516,7 @@ function grml_cmd_to_screen_title () {
     # get the name of the program currently running and hostname of local
     # machine set screen window title if running in a screen
     if [[ "$TERM" == screen* ]] ; then
-        local CMD="${1[(wr)^(*=*|sudo|ssh|-*)]}$NAME"
+        local CMD="${1[(wr)^(*=*|sudo|ssh|-*)]}${NAME:-}"
         ESC_print ${CMD}
     fi
 }
@@ -2536,12 +2533,12 @@ function grml_control_xterm_title () {
 # static version of the ‘add-zsh-hook’ function above. It needs to be
 # re-enabled as soon as that static definition is removed again.
 #zrcautoload add-zsh-hook || add-zsh-hook () { :; }
-if [[ $NOPRECMD -eq 0 ]]; then
+if [[ ${NOPRECMD:-0} -eq 0 ]]; then
     add-zsh-hook precmd grml_reset_screen_title
     add-zsh-hook precmd grml_vcs_to_screen_title
     add-zsh-hook preexec grml_maintain_name
     add-zsh-hook preexec grml_cmd_to_screen_title
-    if [[ $NOTITLE -eq 0 ]]; then
+    if [[ ${NOTITLE:-0} -eq 0 ]]; then
         add-zsh-hook preexec grml_control_xterm_title
     fi
 fi
@@ -2609,7 +2606,7 @@ alias term2iso="echo 'Setting terminal to iso mode' ; print -n '\e%@'"
 alias term2utf="echo 'Setting terminal to utf-8 mode'; print -n '\e%G'"
 
 # make sure it is not assigned yet
-[[ -n ${aliases[utf2iso]} ]] && unalias utf2iso
+[[ -n ${aliases[utf2iso]:-} ]] && unalias utf2iso
 function utf2iso () {
     if isutfenv ; then
         local ENV
@@ -2620,7 +2617,7 @@ function utf2iso () {
 }
 
 # make sure it is not assigned yet
-[[ -n ${aliases[iso2utf]} ]] && unalias iso2utf
+[[ -n ${aliases[iso2utf]:-} ]] && unalias iso2utf
 function iso2utf () {
     if ! isutfenv ; then
         local ENV
@@ -2706,7 +2703,7 @@ Enjoy your grml system with the zsh!$reset_color"
 
 # debian stuff
 if [[ -r /etc/debian_version ]] ; then
-    if [[ -z "$GRML_NO_APT_ALIASES" ]]; then
+    if [[ -z "${GRML_NO_APT_ALIASES:-}" ]]; then
         #a3# Execute \kbd{apt-cache policy}
         alias acp='apt-cache policy'
         if check_com -c apt ; then
@@ -3207,7 +3204,7 @@ export COLORTERM="yes"
 
 # general
 #a2# Execute \kbd{du -sch}
-[[ -n "$GRML_NO_SMALL_ALIASES" ]] || alias da='du -sch'
+[[ -n "${GRML_NO_SMALL_ALIASES:-}" ]] || alias da='du -sch'
 
 # listing stuff
 #a2# Execute \kbd{ls -lSrah}
@@ -3589,7 +3586,7 @@ function _simple_extract () {
         '*:Archive Or Uri:__archive_or_uri'
 }
 compdef _simple_extract simple-extract
-[[ -n "$GRML_NO_SMALL_ALIASES" ]] || alias se=simple-extract
+[[ -n "${GRML_NO_SMALL_ALIASES:-}" ]] || alias se=simple-extract
 
 #f5# Change the xterm title from within GNU-screen
 function xtrename () {
@@ -3722,7 +3719,7 @@ if check_com -c hg ; then
     alias hbp='hg-buildpackage'
 
     # execute commands on the versioned patch-queue from the current repos
-    [[ -n "$GRML_NO_SMALL_ALIASES" ]] || alias mq='hg -R $(readlink -f $(hg root)/.hg/patches)'
+    [[ -n "${GRML_NO_SMALL_ALIASES:-}" ]] || alias mq='hg -R $(readlink -f $(hg root)/.hg/patches)'
 
     # diffstat for specific version of a mercurial repository
     #   hgstat      => display diffstat between last revision and tip
