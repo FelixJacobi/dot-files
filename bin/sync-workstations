@@ -3,7 +3,7 @@
 # sync-workstations
 # Idempotent setup, workaround, & synchronization script across Felix Jacobi's
 # workstations:
-#   - arbeit: felix.iserv.iserv.eu     (override via SYNC_WORKSTATION_ARBEIT_HOST)
+#   - arbeit: arbeit.jacobi-bs.de     (override via SYNC_WORKSTATION_ARBEIT_HOST)
 #   - posh:   posh-wlan.jacobi-bs.de   (override via SYNC_WORKSTATION_POSH_HOST)
 #   - sporty: sporty-wlan.jacobi-bs.de (override via SYNC_WORKSTATION_SPORTY_HOST)
 #   - scary:  scary.jacobi-bs.de       (override via SYNC_WORKSTATION_SCARY_HOST)
@@ -56,7 +56,7 @@
 # Usage:
 #   ~/bin/sync-workstations [host...]
 #   If no hosts are given, runs on:
-#     $SYNC_WORKSTATION_ARBEIT_HOST (default: felix.iserv.iserv.eu)
+#     $SYNC_WORKSTATION_ARBEIT_HOST (default: arbeit.jacobi-bs.de)
 #     $SYNC_WORKSTATION_POSH_HOST   (default: posh-wlan.jacobi-bs.de)
 #     $SYNC_WORKSTATION_SPORTY_HOST (default: sporty-wlan.jacobi-bs.de)
 #     $SYNC_WORKSTATION_SCARY_HOST  (default: scary.jacobi-bs.de)
@@ -64,7 +64,7 @@
 
 set -euo pipefail
 
-: "${SYNC_WORKSTATION_ARBEIT_HOST:=felix.iserv.iserv.eu}"
+: "${SYNC_WORKSTATION_ARBEIT_HOST:=arbeit.jacobi-bs.de}"
 : "${SYNC_WORKSTATION_POSH_HOST:=posh-wlan.jacobi-bs.de}"
 : "${SYNC_WORKSTATION_SPORTY_HOST:=sporty-wlan.jacobi-bs.de}"
 : "${SYNC_WORKSTATION_SCARY_HOST:=scary.jacobi-bs.de}"
@@ -200,6 +200,118 @@ run_root() {
   fi
 }
 
+# Keep workstation SSH settings in a Debian-style drop-in.
+sync_workstation_sshd_dropin() (
+  set -e
+  local login="$1" dropin=/etc/ssh/sshd_config.d/local.conf
+  local work key_path connection
+
+  if [[ " $(id -Gn "$login") " != *" $login "* ]]; then
+    printf 'Missing SSH access group for %s\n' "$login" >&2
+    exit 1
+  fi
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+
+  printf 'StreamLocalBindUnlink yes\n\nAllowGroups root %s\n' "$login" > "$work/local.conf"
+  if [[ "$login" == felix.jacobi ]]; then
+    printf 'MaxSessions 10000\n' >> "$work/local.conf"
+  fi
+  if [[ -s "/etc/ssh/authorized_keys/$login" ]]; then
+    key_path=/etc/ssh/authorized_keys/%u
+    if [[ "$login" == felix.jacobi ]]; then
+      key_path="/etc/ssh/authorized_keys/$login"
+    fi
+    printf '\n# Authorized keys must be available before the home is unlocked.\n' >> "$work/local.conf"
+    printf 'Match User %s\n  AuthorizedKeysFile %s\nMatch All\n' "$login" "$key_path" >> "$work/local.conf"
+  fi
+
+  if [[ -L "$dropin" ]]; then
+    printf 'Review custom SSH configuration at %s\n' "$dropin" >&2
+    exit 1
+  fi
+  if [[ -e "$dropin" ]]; then
+    if cmp -s "$work/local.conf" "$dropin"; then
+      exit 0
+    fi
+    # Replace the previous sync-workstations form and the audited office form.
+    printf 'StreamLocalBindUnlink yes\n\nAllowGroups root %s\n' "$login" > "$work/legacy"
+    if ! cmp -s "$work/legacy" "$dropin" &&
+        { [[ "$login" != felix.jacobi ]] ||
+          ! cmp -s <(printf 'StreamLocalBindUnlink yes\n\nMaxSessions 10000\n') "$dropin"; }; then
+      printf 'Review custom SSH configuration at %s\n' "$dropin" >&2
+      exit 1
+    fi
+    cp -a -- "$dropin" "$work/previous"
+  fi
+
+  install -d -m 0755 /etc/ssh/sshd_config.d
+  install -m 0644 "$work/local.conf" "$dropin"
+  connection="user=$login,host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22"
+  if /usr/sbin/sshd -t &&
+      /usr/sbin/sshd -T -C "$connection" > "$work/effective" &&
+      grep -Fxq 'streamlocalbindunlink yes' "$work/effective" &&
+      grep -Fxq 'allowgroups root' "$work/effective" &&
+      grep -Fxq "allowgroups $login" "$work/effective" &&
+      { [[ -z "${key_path:-}" ]] || grep -Fxq "authorizedkeysfile $key_path" "$work/effective"; } &&
+      systemctl reload ssh; then
+    exit 0
+  fi
+
+  if [[ -e "$work/previous" ]]; then
+    cp -a -- "$work/previous" "$dropin"
+  else
+    rm -f -- "$dropin"
+  fi
+  printf 'Could not activate workstation SSH settings in %s\n' "$dropin" >&2
+  exit 1
+)
+
+# A pending Secure Boot enrollment can make dpkg report failure after installing
+# the requested packages. Keep other APT and dpkg failures fatal.
+workstation_apt_install() (
+  local output apt_status
+  output=$(mktemp) || exit 1
+  trap 'rm -f -- "$output"' EXIT
+
+  apt_status=0
+  LC_ALL=C NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive \
+    apt-get install "$@" >"$output" 2>&1 || apt_status=$?
+  cat "$output"
+  [ "$apt_status" -ne 0 ] || exit 0
+
+  if [ "$apt_status" -eq 100 ] && awk '
+    { sub(/\r$/, "") }
+    /^dpkg: error processing package / {
+      if ($5 ~ /^shim-signed(-common)?(:[[:alnum:]-]+)?$/ &&
+          ($6 == "(--configure):" || $6 == "(--triggers-only):")) {
+        shim_error = 1
+      } else {
+        other_error = 1
+      }
+      next
+    }
+    /^E: Sub-process \/usr\/bin\/dpkg returned an error code \(1\)$/ {
+      dpkg_failed = 1
+      next
+    }
+    /^E:|^dpkg: error/ { other_error = 1 }
+    END { exit !(shim_error && dpkg_failed && !other_error) }
+  ' "$output"; then
+    printf '%s\n' 'WARNING: shim-signed configuration failed. Complete Secure Boot setup separately.' >&2
+    exit 0
+  fi
+
+  exit "$apt_status"
+)
+
+run_root_with_apt() {
+  local host="$1"
+  local command="$2"
+  run_root "$host" "$(declare -f workstation_apt_install)
+$command"
+}
+
 check_host_reachable() {
   local host="$1"
   if is_local_host "$host"; then
@@ -246,7 +358,7 @@ sync_local_knowledge_to_repo() {
 configure_power_settings() {
   local host="$1"
   log "$host" "Configuring unified power settings (never suspend on AC, suspend on battery after 15 min)"
-  run_root "$host" "systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target"
+  run_root_with_apt "$host" "systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target"
   run_user "$host" "no" "dbus-run-session -- bash -c \"
     gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'
     gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout 0
@@ -295,12 +407,13 @@ configure_i915_grub() {
 #     and persists the parameters in /etc/default/grub + update-grub.
 #   - Installs and enables earlyoom with --avoid protection for gnome-shell,
 #     display servers, gdm, systemd, sshd, and dbus-daemon.
+#   - Excludes Claude Desktop, ChatGPT, Codex, agy and Claude Code from earlyoom victim selection.
 # ------------------------------------------------------------------------------
 configure_memory_oom_mitigation() {
   local host="$1"
   log "$host" "Configuring zswap and earlyoom (with UI protection)"
   # shellcheck disable=SC2016
-  run_root "$host" '
+  run_root_with_apt "$host" '
     set -e
     if [ -e /sys/module/zswap/parameters/enabled ]; then
       echo zstd > /sys/module/zswap/parameters/compressor 2>/dev/null || echo lz4 > /sys/module/zswap/parameters/compressor 2>/dev/null || true
@@ -330,10 +443,16 @@ configure_memory_oom_mitigation() {
       sleep 2
     done
     if ! dpkg -l earlyoom 2>/dev/null | grep -q "^ii"; then
-      NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y -qq earlyoom
+      workstation_apt_install -y -qq earlyoom
     fi
 
-    desired_args="EARLYOOM_ARGS=\"-r 3600 --avoid \x27^(gnome-shell|Xwayland|Xorg|gdm.*|systemd.*|sshd|dbus-daemon)$\x27\""
+    desired_args="EARLYOOM_ARGS=\"-r 3600 --avoid \x27^(gnome-shell|Xwayland|Xorg|gdm.*|systemd.*|sshd|dbus-daemon)$\x27"
+    if earlyoom -h 2>&1 | grep -Eq -- "^[[:space:]]*--ignore[[:space:]]"; then
+      desired_args="$desired_args --ignore \x27^(claude-desktop|ChatGPT|codex|agy|claude-code|claude)$\x27"
+    else
+      printf "%s\n" "WARNING: earlyoom lacks --ignore. Upgrade earlyoom to exempt Claude Desktop, ChatGPT, Codex, agy and Claude Code." >&2
+    fi
+    desired_args="$desired_args\""
     earlyoom_changed=0
     if [ -f /etc/default/earlyoom ]; then
       current_args="$(grep -E "^EARLYOOM_ARGS=" /etc/default/earlyoom | head -n 1 || true)"
@@ -551,7 +670,14 @@ configure_workstation_unification() {
     fi
   " || true
 
-  run_root "$host" "
+  # Send the Bash function explicitly since the remote login shell can differ.
+  local ssh_setup ssh_login
+  ssh_setup=$(declare -f sync_workstation_sshd_dropin)
+  printf -v ssh_login '%q' "$ruser"
+  run_root "$host" "bash -s -- $ssh_login" <<< "$ssh_setup"$'\n''sync_workstation_sshd_dropin "$1"' ||
+    warn "$host" "SSH drop-in was not updated. Review the SSH diagnostics above."
+
+  run_root_with_apt "$host" "
     set -e
     while fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock >/dev/null 2>&1; do
       sleep 2
@@ -602,12 +728,6 @@ configure_workstation_unification() {
     # 7. Persistent journald, sshd StreamLocalBindUnlink, ReinerSCT udev rule, Thunderbird AppArmor, sysctl
     mkdir -p /etc/systemd/journald.conf.d
     printf '[Journal]\nStorage=persistent\n' > /etc/systemd/journald.conf.d/persistent.conf
-
-    mkdir -p /etc/ssh/sshd_config.d
-    if [ ! -f /etc/ssh/sshd_config.d/local.conf ]; then
-      printf 'StreamLocalBindUnlink yes\n\nAllowGroups root %s\n' '${ruser}' > /etc/ssh/sshd_config.d/local.conf
-      systemctl reload ssh 2>/dev/null || true
-    fi
 
     cat << 'EOF' > /etc/udev/rules.d/99-reinersct-freerdp.rules
 # Reiner SCT cyberJack RFID basis contactless
@@ -715,22 +835,22 @@ EOF
     apt-get update -qq || true
 
     # 10. Unattended upgrades
-    NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y -qq unattended-upgrades
+    workstation_apt_install -y -qq unattended-upgrades
     printf 'APT::Periodic::Update-Package-Lists \"1\";\nAPT::Periodic::Unattended-Upgrade \"1\";\n' > /etc/apt/apt.conf.d/20auto-upgrades
 
     # 11. Docker CE from IServ repo + daemon.json
     mkdir -p /etc/docker
     echo '{\"bip\": \"198.18.0.1/24\"}' > /etc/docker/daemon.json
     NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get remove -y docker-buildx docker-compose docker.io docker-cli containerd runc 2>/dev/null || true
-    NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras
+    workstation_apt_install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras
     usermod -aG docker '${ruser}' 2>/dev/null || true
 
     # 12. Migrate firefox-esr -> firefox & go-passbolt-cli -> haspr, remove duplicate APT ausweisapp2
     NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get remove -y firefox-esr firefox-esr-l10n-de go-passbolt-cli ausweisapp2 ausweisapp 2>/dev/null || true
-    NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y -qq firefox firefox-l10n-de haspr retext
+    workstation_apt_install -y -qq firefox firefox-l10n-de haspr retext
 
     # 13. Install unified workstation package baseline
-    NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+    workstation_apt_install -y -qq \
       chromium filezilla gimp gparted endeavour gnome-screenshot gedit nextcloud-desktop mutt tigervnc-viewer yubikey-manager yubioath-desktop wl-clipboard xdotool xterm \
       iserv-clientutils network-manager-l2tp network-manager-l2tp-gnome network-manager-vpnc network-manager-vpnc-gnome network-manager-openvpn network-manager-openvpn-gnome \
       nmap net-tools netcat-openbsd radvdump sipcalc speedtest-cli sshfs websocat rsyslog debsums debconf-utils command-not-found imagemagick smbclient \
@@ -775,7 +895,7 @@ configure_chatgpt_desktop() {
   log "$host" "Checking ChatGPT desktop app"
   # Expand variables on the target workstation.
   # shellcheck disable=SC2016
-  run_root "$host" '
+  run_root_with_apt "$host" '
     set -e
     . /etc/os-release
     case "${ID:-}:${VERSION_ID:-}" in
@@ -801,7 +921,7 @@ configure_chatgpt_desktop() {
     curl -fsSL --proto "=https" --retry 3 \
       -o "$package_dir/$package" \
       "https://persistent.oaistatic.com/codex-app-prod/linux/deb/latest/$package"
-    NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y "$package_dir/$package"
+    workstation_apt_install -y "$package_dir/$package"
   '
 }
 
@@ -810,7 +930,7 @@ configure_claude_desktop() {
   log "$host" "Checking Claude desktop app"
   # Expand variables on the target workstation.
   # shellcheck disable=SC2016
-  run_root "$host" '
+  run_root_with_apt "$host" '
     set -e
     . /etc/os-release
     case "${ID:-}" in
@@ -847,7 +967,7 @@ configure_claude_desktop() {
     apt-get update -qq -o APT::Update::Error-Mode=any \
       -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/claude-desktop.list \
       -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=false
-    NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y --install-recommends claude-desktop
+    workstation_apt_install -y --install-recommends claude-desktop
   '
 }
 
@@ -931,7 +1051,7 @@ EOF
 configure_stsbl_keyring() {
   local host="$1"
   log "$host" "Ensuring STSBL repository keyring is up to date"
-  run_root "$host" "
+  run_root_with_apt "$host" "
     set -e
     if [ -f /usr/share/iserv/security/apt-keys/stsbl.gpg ] || dpkg -l stsbl-keyring >/dev/null 2>&1; then
       while fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock >/dev/null 2>&1; do
@@ -949,7 +1069,7 @@ configure_stsbl_keyring() {
       mv \"\$tmpkey\" /usr/share/iserv/security/apt-keys/stsbl.gpg
       chmod 644 /usr/share/iserv/security/apt-keys/stsbl.gpg
       apt-get update -qq
-      NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y -qq stsbl-keyring stsbl-keyring-data
+      workstation_apt_install -y -qq stsbl-keyring stsbl-keyring-data
     fi
   "
 }
@@ -1005,11 +1125,11 @@ configure_gnome_extensions() {
   local host="$1"
   local rhome="$2"
   log "$host" "Installing, updating (GNOME 48), and syncing GNOME Shell extensions & dconf settings"
-  run_root "$host" "
+  run_root_with_apt "$host" "
     while fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock >/dev/null 2>&1; do
       sleep 2
     done
-    NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gnome-shell-extensions
+    workstation_apt_install -y -qq gnome-shell-extensions
   "
 
   if is_local_host "$host"; then
@@ -1130,12 +1250,12 @@ PY
   fi
   rm -f "$tmp_brewfile"
 
-  run_root "$host" "
+  run_root_with_apt "$host" "
     set -e
     while fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock >/dev/null 2>&1; do
       sleep 2
     done
-    NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential procps curl file git
+    workstation_apt_install -y -qq build-essential procps curl file git
     if [ ! -d /home/linuxbrew/.linuxbrew ]; then
       mkdir -p /home/linuxbrew/.linuxbrew
       chown -R ${ruser}:${ruser} /home/linuxbrew

@@ -35,6 +35,7 @@
 #      - Links ~/bin/ai-profile & ~/bin/aip and syncs ai-profile auth/shared symlinks
 #   5. Sets up Claude Code from the shared skills, knowledge, and MCP configuration
 #      on the source host and each target with Claude Code installed.
+#      Refreshes Claude Desktop's local MCPs and shared ChatGPT/Codex skills per host.
 #   6. Syncs MCP servers, dot-files, and Knowledge Base / Marketplace repositories:
 #      - ~/.agent/mcp/mcp-redmine, ~/.agents, ~/.config/iserv-mcp, ~/.red
 #      - Clones or pulls tracked Git repositories cleanly via Git (`git pull --ff-only`,
@@ -202,6 +203,10 @@ bash -c "$setup_claude_if_installed" < "$SCRIPT_DIR/setup-claude-ai"
 
 log "$LOCAL_FQDN" "Installing public AI Skills and Agent Handoff"
 if ! "$SCRIPT_DIR/setup-public-ai-plugins"; then
+  FAILED_HOSTS+=("$LOCAL_FQDN")
+fi
+log "$LOCAL_FQDN" "Syncing Claude Desktop MCPs and ChatGPT/Codex skills"
+if ! "$SCRIPT_DIR/setup-claude-ai" --desktop-only; then
   FAILED_HOSTS+=("$LOCAL_FQDN")
 fi
 
@@ -517,6 +522,11 @@ EOF
   log "$host" "Installing public AI Skills and Agent Handoff"
   if ! run_user "$host" "no" "bash -s" < "$SCRIPT_DIR/setup-public-ai-plugins"; then
     FAILED_HOSTS+=("$host")
+  fi
+
+  log "$host" "Syncing Claude Desktop MCPs and ChatGPT/Codex skills"
+  if ! run_user "$host" "no" "python3 - --desktop-only" < "$SCRIPT_DIR/setup-claude-ai"; then
+    FAILED_HOSTS+=("$host")
     continue
   fi
 
@@ -524,7 +534,7 @@ EOF
 done
 
 if [ "${#FAILED_HOSTS[@]}" -gt 0 ]; then
-  warn "SUMMARY" "Hosts skipped or with failed plugin installation: ${FAILED_HOSTS[*]}"
+  warn "SUMMARY" "Hosts skipped or with failed AI setup: ${FAILED_HOSTS[*]}"
   exit 1
 fi
 

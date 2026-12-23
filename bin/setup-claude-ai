@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Expose workstation AI resources to Claude Code."""
+"""Expose workstation AI resources to Claude Code and the desktop apps."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 
 
@@ -19,6 +21,7 @@ CLAUDE_BUILTIN_COMMANDS = {
 
 # Claude uses these through its claude.ai connectors instead of a local MCP entry.
 CLAUDE_SKIPPED_MCP_SERVERS = {"notion"}
+DESKTOP_SKIPPED_MCP_SERVERS = {"openai-api-key-local-confirmation"}
 
 
 ENV_DEFAULTS = {"CODEX_HOME": str(Path.home() / ".codex")}
@@ -46,7 +49,7 @@ def local_plugin_root(codex, marketplace, plugin):
     return None
 
 
-def plugin_roots(home, codex):
+def plugin_roots(home, codex, *, include_external=True):
     cache = home / ".codex/plugins/cache"
     for key, settings in sorted(codex.get("plugins", {}).items()):
         if not settings.get("enabled"):
@@ -59,6 +62,8 @@ def plugin_roots(home, codex):
         if versions:
             yield max(versions, key=lambda path: (path.stat().st_mtime, path.name))
 
+    if not include_external:
+        return
     gemini = home / ".gemini/config/plugins"
     yield from sorted(path for path in gemini.glob("*") if path.is_dir())
     agy = home / ".gemini/antigravity-cli/plugins"
@@ -70,8 +75,11 @@ def plugin_roots(home, codex):
             yield max(versions, key=lambda path: (path.stat().st_mtime, path.name))
 
 
-def link_skills(sources, destination, dry_run):
-    manifest = destination.parent / "shared-ai-skills.json"
+def link_skills(
+    sources, destination, dry_run, *, manifest=None, reserved=CLAUDE_BUILTIN_COMMANDS,
+    excluded_names=(), excluded_links=None, excluded_root=None,
+):
+    manifest = manifest or destination.parent / "shared-ai-skills.json"
     previous = read_config(manifest)
     managed = {}
     names = {}
@@ -80,7 +88,13 @@ def link_skills(sources, destination, dry_run):
         for entry in sorted(root.glob("*/SKILL.md")):
             skill = entry.parent
             name = skill.name
-            if name in CLAUDE_BUILTIN_COMMANDS:
+            if name in excluded_names:
+                continue
+            if root == excluded_root and skill.is_symlink() and str(skill.readlink()) == excluded_links.get(name):
+                continue
+            if skill.resolve().is_relative_to(destination.resolve()):
+                continue
+            if name in reserved:
                 # A shared skill must not shadow (or be shadowed by) a Claude Code command.
                 name = f"{namespace}-{name}"
             if name in names:
@@ -101,7 +115,7 @@ def link_skills(sources, destination, dry_run):
                     link.unlink()
                     link.symlink_to(skill, target_is_directory=True)
             elif link.exists() or link.is_symlink():
-                print(f"Preserving existing Claude skill {name}", file=sys.stderr)
+                print(f"Preserving existing skill {name}", file=sys.stderr)
                 continue
             elif not dry_run:
                 link.symlink_to(skill, target_is_directory=True)
@@ -109,11 +123,12 @@ def link_skills(sources, destination, dry_run):
             count += 1
 
     if not dry_run:
-        for name in previous.keys() - names.keys():
+        for name in previous.keys() - managed.keys():
             link = destination / name
             if link.parent == destination and link.is_symlink() and str(link.readlink()) == previous[name]:
                 link.unlink()
-        manifest.write_text(json.dumps(managed, indent=2, sort_keys=True) + "\n")
+        if managed != previous:
+            write_private_json(manifest, dict(sorted(managed.items())))
     return count
 
 
@@ -156,7 +171,7 @@ def mcp_definition(config, base):
     return result
 
 
-def import_servers(home, codex, plugins, claude, user_config, manifest, dry_run):
+def source_servers(home, codex, plugins):
     files = [
         (codex.get("mcp_servers", {}), home),
         *(
@@ -169,20 +184,26 @@ def import_servers(home, codex, plugins, claude, user_config, manifest, dry_run)
         ),
     ]
     for plugin in plugins:
-        for filename in (".mcp.json", "mcp_config.json"):
+        for filename in (".mcp.json", "mcp_config.json", "mcp.json"):
             config = read_config(plugin / filename)
             files.append((config.get("mcpServers", config), plugin))
 
-    existing = read_config(user_config).get("mcpServers", {})
-    servers = {}
     for entries, base in files:
         for name, config in entries.items():
-            if name in servers or name.lower() in CLAUDE_SKIPPED_MCP_SERVERS:
-                continue
-            # Plugin-relative variables must refer to the original plugin installation.
-            config = json.loads(json.dumps(config).replace("${CLAUDE_PLUGIN_ROOT}", str(base)))
-            if definition := mcp_definition(config, base):
-                servers[name] = definition
+            if isinstance(config, dict):
+                # Plugin-relative variables refer to the original installation.
+                config = json.loads(json.dumps(config).replace("${CLAUDE_PLUGIN_ROOT}", str(base)))
+                yield name, config, base
+
+
+def import_servers(home, codex, plugins, claude, user_config, manifest, dry_run):
+    existing = read_config(user_config).get("mcpServers", {})
+    servers = {}
+    for name, config, base in source_servers(home, codex, plugins):
+        if name in servers or name.lower() in CLAUDE_SKIPPED_MCP_SERVERS:
+            continue
+        if definition := mcp_definition(config, base):
+            servers[name] = definition
 
     def claude_mcp(*args):
         result = subprocess.run([claude, "mcp", *args], text=True, capture_output=True, check=False)
@@ -235,15 +256,168 @@ def import_servers(home, codex, plugins, claude, user_config, manifest, dry_run)
         sys.exit("Claude could not register: " + ", ".join(failed))
 
 
+def write_private_json(path, data):
+    if read_config(path) == data:
+        return
+    path = path.resolve()
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            json.dump(data, output, indent=2)
+            output.write("\n")
+            output.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def fingerprint(definition):
+    return hashlib.sha256(json.dumps(definition, sort_keys=True).encode()).hexdigest()
+
+
+def sync_claude_desktop(home, codex, plugins, dry_run):
+    config_dir = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "Claude"
+    if sys.platform == "darwin":
+        config_dir = home / "Library/Application Support/Claude"
+    config_path = config_dir / "claude_desktop_config.json"
+    if not (config_dir.is_dir() or shutil.which("claude-desktop")):
+        return
+    config = read_config(config_path)
+    existing = config.get("mcpServers", {})
+    manifest = config_dir / "shared-ai-mcp-managed.json"
+    previous = read_config(manifest)
+    servers = {}
+    seen = set()
+    # Transport, process settings and environment are portable. Tool policies are client-specific.
+    portable_keys = {"type", "command", "args", "cwd", "env", "enabled", "disabled",
+                     "startup_timeout_sec", "tool_timeout_sec"}
+    desktop_path = os.pathsep.join(map(str, (
+        home / ".local/bin", "/home/linuxbrew/.linuxbrew/bin", "/opt/homebrew/bin",
+        "/usr/local/bin", "/usr/bin", "/bin",
+    )))
+    search_path = os.pathsep.join((desktop_path, os.environ.get("PATH", os.defpath)))
+    for name, source, base in source_servers(home, codex, plugins):
+        if name in seen:
+            continue
+        seen.add(name)
+        if (name in DESKTOP_SKIPPED_MCP_SERVERS or source.keys() - portable_keys
+                or source.get("type", "stdio") != "stdio"):
+            continue
+        if "${" in json.dumps(source):
+            continue
+        definition = mcp_definition(source, base)
+        if definition is None:
+            continue
+        command = source["command"]
+        if source.get("cwd") and "/" in command:
+            command = base / source["cwd"] / command
+        executable = shutil.which(command, path=search_path)
+        if executable is None:
+            continue
+        if source.get("cwd"):
+            definition["args"][-(len(source.get("args") or []) + 1)] = executable
+            definition["command"] = "/bin/bash"
+        else:
+            definition["command"] = executable
+        definition.setdefault("env", {}).setdefault("PATH", desktop_path)
+        del definition["type"]
+        servers[name] = definition
+
+    merged = dict(existing)
+    managed = {}
+    for name in previous:
+        if name in existing and fingerprint(existing[name]) == previous[name]:
+            merged.pop(name)
+    for name, definition in servers.items():
+        if name not in merged:
+            merged[name] = definition
+            managed[name] = fingerprint(definition)
+    print("Claude Desktop managed MCP servers: " + (", ".join(sorted(managed)) or "(none)"))
+    if not dry_run and (merged != existing or managed != previous):
+        config_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+        write_private_json(config_path, {**config, "mcpServers": merged})
+        write_private_json(manifest, managed)
+
+
+def sync_chatgpt_skills(home, claude_dir, codex, dry_run):
+    codex_plugins = list(plugin_roots(home, codex, include_external=False))
+    native_roots = [home / ".codex/skills", *(plugin / "skills" for plugin in codex_plugins)]
+    native_names = {entry.parent.name for root in native_roots for entry in root.glob("*/SKILL.md")}
+    installed = read_config(claude_dir / "plugins/installed_plugins.json")
+    enabled = read_config(claude_dir / "settings.json").get("enabledPlugins", {})
+    sources = [
+        ("agy", home / ".gemini/config/skills"),
+        ("agy", home / ".gemini/antigravity-cli/skills"),
+        ("claude", claude_dir / "skills"),
+    ]
+    for key, entries in installed.get("plugins", {}).items():
+        if enabled.get(key) is True and not codex.get("plugins", {}).get(key, {}).get("enabled"):
+            for entry in entries:
+                if entry.get("scope") == "user" and entry.get("installPath"):
+                    sources.append(("claude", Path(entry["installPath"]) / "skills"))
+    agy_roots = (home / ".gemini/config/plugins", home / ".gemini/antigravity-cli/plugins")
+    sources.extend(("agy", plugin / "skills") for root in agy_roots for plugin in sorted(root.glob("*")))
+    destination = home / ".agents/skills"
+    if not dry_run:
+        destination.mkdir(parents=True, exist_ok=True)
+    managed_claude = read_config(claude_dir / "shared-ai-skills.json")
+    # Resolve links to their source, dropping links that Claude imported from Codex.
+    count = link_skills(
+        sources, destination, dry_run, manifest=destination.parent / "shared-ai-codex-skills.json",
+        reserved=set(), excluded_names=native_names, excluded_links=managed_claude,
+        excluded_root=claude_dir / "skills",
+    )
+    print(f"ChatGPT/Codex shared skill links: {count}")
+
+
+def sync_claude_plugins(claude, claude_dir, codex, dry_run):
+    settings = read_config(claude_dir / "settings.json")
+    installed = read_config(claude_dir / "plugins/installed_plugins.json").get("plugins", {})
+    pending = []
+    for key, plugin_settings in sorted(codex.get("plugins", {}).items()):
+        if (not plugin_settings.get("enabled") or key in installed
+                or settings.get("enabledPlugins", {}).get(key) is False):
+            continue
+        plugin, marketplace = key.split("@", 1)
+        market_settings = codex.get("marketplaces", {}).get(marketplace, {})
+        if market_settings.get("source_type") != "local":
+            continue
+        market = Path(market_settings["source"]).expanduser().resolve()
+        catalog = read_config(market / ".claude-plugin/marketplace.json")
+        if catalog.get("name") != marketplace:
+            continue
+        for entry in catalog.get("plugins", []):
+            if entry.get("name") != plugin or not isinstance(entry.get("source"), str):
+                continue
+            root = (market / entry["source"]).resolve()
+            if root.is_relative_to(market) and (root / ".claude-plugin/plugin.json").is_file():
+                pending.append((key, plugin, market))
+                break
+
+    failed = []
+    for key, plugin, market in pending:
+        print(f"Claude Desktop Code plugin: {key}", flush=True)
+        if not dry_run and claude:
+            result = subprocess.run(
+                [claude, "plugin", "install", plugin, "--marketplace", str(market), "--scope", "user"],
+                check=False,
+            )
+            if result.returncode:
+                failed.append(key)
+    if failed:
+        sys.exit("Claude could not install: " + ", ".join(failed))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--desktop-only", action="store_true", help="Sync the local desktop apps")
     args = parser.parse_args()
     home = Path.home()
     claude = shutil.which("claude")
     if claude is None and Path("/home/linuxbrew/.linuxbrew/bin/claude").is_file():
         claude = "/home/linuxbrew/.linuxbrew/bin/claude"
-    if not claude and not args.dry_run:
+    if not claude and not (args.dry_run or args.desktop_only):
         sys.exit("Claude Code is required on this host.")
 
     codex = read_config(home / ".codex/config.toml", tomllib.loads)
@@ -264,6 +438,11 @@ def main():
     custom_dir = os.environ.get("CLAUDE_CONFIG_DIR")
     claude_dir = Path(custom_dir).expanduser() if custom_dir else home / ".claude"
     user_config = (claude_dir if custom_dir else home) / ".claude.json"
+    if args.desktop_only:
+        sync_claude_desktop(home, codex, plugins, args.dry_run)
+        sync_chatgpt_skills(home, claude_dir, codex, args.dry_run)
+        sync_claude_plugins(claude, claude_dir, codex, args.dry_run)
+        return
     if not args.dry_run:
         (claude_dir / "skills").mkdir(parents=True, exist_ok=True)
         (claude_dir / "rules").mkdir(exist_ok=True)

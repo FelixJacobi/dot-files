@@ -29,6 +29,21 @@ the Codex or Antigravity host need a standalone MCP server to work in Claude.
 on each synced workstation that has Claude Code installed. Each workstation
 keeps its own Claude credentials and session history.
 
+The same sync prepares the desktop apps. To run just the desktop setup on this
+workstation, use `~/bin/setup-claude-ai --desktop-only` (add `--dry-run` to preview).
+
+- Claude Desktop Chat gets portable local MCP servers in
+  `claude_desktop_config.json`. The sync updates entries it owns and preserves
+  manual entries. Configure HTTP and OAuth connectors in Claude's connector UI.
+  Restart Claude Desktop to load the configuration.
+- Claude Desktop Code shares Claude Code's user skills, MCPs, and plugins.
+  The sync installs enabled plugins from local Codex marketplaces that also
+  have a native Claude catalog and plugin manifest.
+- The ChatGPT desktop app's local Codex sessions share Codex's MCP servers
+  and plugins. The sync also links additional Claude and Antigravity skills
+  under `~/.agents/skills`, including skills in their local plugins. Start a
+  new session to check the available skills.
+
 The sync also installs [Felix AI Skills](https://git.jacobi-bs.de/ai/skills)
 and [Agent Handoff](https://git.jacobi-bs.de/ai/agent-handoff) in the supported
 clients on each workstation. To update just those two plugins locally, run
