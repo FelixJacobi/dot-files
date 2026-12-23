@@ -1422,6 +1422,58 @@ EOF
 }
 
 # ------------------------------------------------------------------------------
+# eCryptfs Stub .zprofile Auto-Mount
+#   On hosts with ecryptfs-encrypted home directories (like sporty/posh), ensure
+#   the underlying unmounted /home/<user>/.zprofile automatically runs
+#   ecryptfs-mount-private on login and reloads /etc/zsh/zprofile.
+# ------------------------------------------------------------------------------
+configure_ecryptfs_unlock_zprofile() {
+  local host="$1"
+  local ruser="$2"
+  local rhome="$3"
+  log "$host" "Ensuring ecryptfs unlock .zprofile stub in underlying /home/${ruser}"
+  run_root "$host" "set -eu
+    if [ ! -d \"/home/.ecryptfs/${ruser}/.Private\" ]; then
+      exit 0
+    fi
+    if ! df -T \"${rhome}\" 2>/dev/null | grep -q ecryptfs; then
+      exit 0
+    fi
+    unshare -m sh -c '
+      set -eu
+      T=\$(mktemp -d)
+      cleanup() {
+        umount \"\$T\" >/dev/null 2>&1 || true
+        rmdir \"\$T\" >/dev/null 2>&1 || true
+      }
+      trap cleanup EXIT
+      mount --bind --make-private /home \"\$T\"
+      TARGET=\"\$T/${ruser}/.zprofile\"
+      TMP=\$(mktemp)
+      cat << \"EOF\" > \"\$TMP\"
+if ! mountpoint -q \"\$HOME\"
+then
+  ecryptfs-mount-private && cd ~ && source /etc/zsh/zprofile
+fi
+EOF
+      if [ -f \"\$TARGET\" ] && cmp -s \"\$TMP\" \"\$TARGET\"; then
+        rm -f \"\$TMP\"
+        echo \"UNCHANGED\"
+      else
+        if [ \"${DRY_RUN:-0}\" = \"1\" ]; then
+          rm -f \"\$TMP\"
+          echo \"WOULD_UPDATE\"
+        else
+          install -m 0644 -o root -g root \"\$TMP\" \"\$TARGET\"
+          rm -f \"\$TMP\"
+          echo \"UPDATED\"
+        fi
+      fi
+    '
+  "
+}
+
+# ------------------------------------------------------------------------------
 # Step 10 & 11: AI Agent Settings, Skills, Plugins, MCPs, KBs, & codex-multi-auth
 #   Delegates to ~/bin/sync-ai-agents for the target host.
 # ------------------------------------------------------------------------------
@@ -1475,6 +1527,7 @@ for host in "${TARGETS[@]}"; do
   configure_nm_openvpn_resolved "$host" "$rhome"
   configure_stsbl_keyring "$host"
   configure_workstation_unification "$host" "$ruser" "$rhome"
+  configure_ecryptfs_unlock_zprofile "$host" "$ruser" "$rhome"
   configure_chatgpt_desktop "$host"
   configure_claude_desktop "$host"
   configure_onedrive_guard "$host" "$ruser" "$rhome"
