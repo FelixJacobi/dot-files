@@ -1,3 +1,4 @@
+: "${TERM:=dumb}"
 . ~/.profile
 
 # SSH logins with keys never hand the password to pam_gnome_keyring, so the

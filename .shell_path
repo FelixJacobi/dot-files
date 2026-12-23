@@ -1,7 +1,7 @@
 # Put existing private bins first, preserving inherited entries and system tools.
 # Use shell builtins so this also works when the inherited PATH is incomplete.
 _dotfiles_path=
-_dotfiles_remaining=$PATH
+_dotfiles_remaining=${PATH:-}
 for _dotfiles_dir in "$HOME/bin" "$HOME/.local/bin" "$HOME/.npm/bin"
 do
   if [ -d "$_dotfiles_dir" ]; then
@@ -21,6 +21,7 @@ do
     *:*) _dotfiles_remaining=${_dotfiles_remaining#*:} ;;
     *) _dotfiles_remaining= ;;
   esac
+  [ -n "$_dotfiles_dir" ] || continue
   case :$_dotfiles_path: in
     *:"$_dotfiles_dir":*) ;;
     *) _dotfiles_path=${_dotfiles_path:+$_dotfiles_path:}$_dotfiles_dir ;;

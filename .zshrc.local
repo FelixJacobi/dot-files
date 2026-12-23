@@ -39,7 +39,7 @@ if command -v brew &> /dev/null
 then
   if [ -e "$(brew --prefix)/share/zsh/site-functions" ]
   then
-    FPATH="$(brew --prefix)/share/zsh/site-functions:${FPATH}"
+    FPATH="$(brew --prefix)/share/zsh/site-functions${FPATH:+:$FPATH}"
   fi
 fi
 
@@ -65,7 +65,13 @@ alias nano='nano -w -i -c'
 alias vim='vim -p'
 alias V='vim -R -'
 alias man='man --locale=C'
-alias sshp11kit='ssh -R /run/user/0/p11-kit/pkcs11:${P11_KIT_SERVER_ADDRESS#*=}'
+sshp11kit() {
+  if [[ -z ${P11_KIT_SERVER_ADDRESS:-} ]]; then
+    print -u2 'sshp11kit: P11_KIT_SERVER_ADDRESS ist nicht gesetzt.'
+    return 2
+  fi
+  ssh -R "/run/user/0/p11-kit/pkcs11:${P11_KIT_SERVER_ADDRESS#*=}" "$@"
+}
 # https://github.com/danielauener/git-auf-deutsch
 alias depp=git
 # remove ag alias from grml
@@ -74,26 +80,36 @@ unalias ag
 alias dropbearssh='ssh -o UserKnownHostsFile=.ssh/known_hosts.dropbear -l root -4'
 alias rescuessh='ssh -o UserKnownHostsFile=/dev/null'
  
-dropbearunlock() { dropbearssh "$1" cryptroot-unlock }
+dropbearunlock() {
+  (( $# == 1 )) || { print -u2 'Aufruf: dropbearunlock HOST'; return 2; }
+  dropbearssh "$1" cryptroot-unlock
+}
 
 alias cgit='ISERV_SRC_DIR="$PWD" igit'
 
 
-alias cdisd='cd "$ISERV_SRC_DIR"'
+cdisd() {
+  if [[ -z ${ISERV_SRC_DIR:-} ]]; then
+    print -u2 'cdisd: ISERV_SRC_DIR ist nicht gesetzt.'
+    return 2
+  fi
+  cd "$ISERV_SRC_DIR"
+}
 
 # Best-effort exact resume lookup, including frontends already inside tmux.
 # Status 125 means no proven unique frontend; the caller starts normally.
 _ai_tmux_resume() {
+  (( $# >= 2 )) || return 125
   [[ -t 0 && -t 1 ]] && (( $+commands[tmux] && $+commands[python3] )) || return 125
   local helper=${AI_TMUX_RESUME_HELPER:-$HOME/git/dot-files/bin/ai-tmux-resume}
   [[ -r $helper ]] || return 125
   local target session window pane
   target=$(python3 "$helper" "$@") || return 125
-  IFS=$'\t' read -r session window pane <<< "$target"
+  IFS=$'\t' read -r session window pane <<< "$target" || return 125
   [[ $session == \$<-> && $window == @<-> && $pane == %<-> ]] || return 125
   print -u2 "Vorhandenes $1-Frontend: $session / $pane"
   tmux select-window -t "$window" && tmux select-pane -t "$pane" || return
-  if [[ -n $TMUX ]]; then
+  if [[ -n ${TMUX:-} ]]; then
     tmux switch-client -t "$session"
   else
     tmux attach-session -t "$session"
@@ -101,14 +117,15 @@ _ai_tmux_resume() {
 }
 
 _ai_run_home() {
+  (( $# )) || return 2
   local agent=$1 bin_var=${1:u}_BIN bin
   shift
-  bin=${(P)bin_var:-${commands[$agent]}}
+  bin=${(P)bin_var:-${commands[$agent]-}}
   if [[ -z $bin ]]; then
     print -u2 "$agent: Binary nicht gefunden"
     return 127
   fi
-  if [[ $agent == agy && $1 == resume ]]; then
+  if [[ $agent == agy && ${1:-} == resume ]]; then
     shift
     (( $# == 0 )) || set -- --resume "$@"
   fi
@@ -126,7 +143,7 @@ agy() {
 # Interactive Codex frontends survive terminal loss. Reattach with codex-attach NAME.
 # Unique names prevent accidentally attaching another frontend in the same directory.
 codex-attach() {
-  local name=$1 session cwd attached activity best= best_time=-1 fallback= fallback_time=-1
+  local name=${1:-} session cwd attached activity best= best_time=-1 fallback= fallback_time=-1
   if [[ $name == --list ]]; then
     tmux list-sessions -F '#{session_name}: #{pane_current_path}' -f '#{m:codex-*,#{session_name}}'
     return
@@ -147,7 +164,7 @@ codex-attach() {
   fi
   [[ $name == codex-* ]] || return 2
   tmux display-message -p -t "=$name" 'Wiederanschluss: #{session_name} (#{pane_current_path})' || return
-  if [[ -n $TMUX ]]; then
+  if [[ -n ${TMUX:-} ]]; then
     tmux switch-client -t "=$name"
   else
     tmux attach-session -t "=$name"
@@ -212,7 +229,7 @@ then
   touch ~/.dot_files_update &&
   # Reexec if shell configuration changed
   echo "\nRestarting login shell...\n" &&
-  exec -l "$SHELL"
+  exec -l "${SHELL:-/bin/zsh}"
 fi
 
 # Sync engram memories if running interactively in a terminal, engram is installed, and last sync was more than 24 hours ago
@@ -226,6 +243,7 @@ echo "Your work smartcard is $(CARD="$(whatsmyworkcard)"; echo "${CARD:-"(unknow
 echo
 
 dbssh() {
+  (( $# )) || { print -u2 'Aufruf: dbssh HOST [BEFEHL ...]'; return 2; }
   local host="$1"
   shift
   ssh -t "$host" duo_push "$@"

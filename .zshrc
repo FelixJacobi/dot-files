@@ -102,6 +102,11 @@
 #   exactly the same as @@INSERT-aliases-default@@. If you want a list of
 #   *all* aliases, for example, use @@INSERT-aliases-all@@.
 
+# Zsh uses HOST, but the VTE prompt hook reads HOSTNAME.
+: "${HOSTNAME:=${HOST:-localhost}}"
+: "${TERM:=dumb}"
+: "${USER:=$USERNAME}"
+
 # zsh profiling
 # just execute 'ZSH_PROFILE_RC=1 zsh' and run 'zprof' to get the details
 if [[ ${ZSH_PROFILE_RC:-0} -gt 0 ]] ; then
@@ -586,7 +591,7 @@ if (( ZSH_NO_DEFAULT_LOCALE == 0 )); then
 fi
 
 for var in LANG LC_ALL LC_MESSAGES ; do
-    [[ -n ${(P)var} ]] && export $var
+    [[ -v $var && -n ${(P)var} ]] && export $var
 done
 builtin unset -v var
 
@@ -615,7 +620,7 @@ if isdarwin && [[ -d /opt/local ]]; then
     # Note: PATH gets set in /etc/zprofile on Darwin, so this can't go into
     # zshenv.
     PATH="/opt/local/bin:/opt/local/sbin:$PATH"
-    MANPATH="/opt/local/share/man:$MANPATH"
+    MANPATH="/opt/local/share/man:${MANPATH:-}"
 fi
 # do Fink setup on darwin
 isdarwin && xsource /sw/bin/init.sh

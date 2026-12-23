@@ -1,4 +1,4 @@
-if [ -n "$ISERV_SRC_DIR" ]
+if [ -n "${ISERV_SRC_DIR:-}" ]
 then
   # keep
   true

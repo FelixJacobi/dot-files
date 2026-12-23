@@ -9,7 +9,7 @@
 #umask 022
 
 # if running bash
-if [ -n "$BASH_VERSION" ]; then
+if [ -n "${BASH_VERSION:-}" ]; then
     # include .bashrc if it exists
     if [ -f "$HOME/.bashrc" ]; then
 	. "$HOME/.bashrc"
@@ -26,7 +26,7 @@ then
 fi
 
 # import ~/.git_author (dynamic git env vars and so far)
-if [ -f "$HOME/.dpkg_dev" ]
+if [ -f "$HOME/.git_author" ]
 then
   . "$HOME/.git_author"
 fi
@@ -42,7 +42,7 @@ then
   export LC_MESSAGES=C
 fi
 
-if [ -z "$SSH_AUTH_SOCK" ]
+if [ -z "${SSH_AUTH_SOCK:-}" ]
 then
   SSH_AUTH_SOCK="$(gpgconf --list-dirs agent-ssh-socket)"
   if [ -n "$SSH_AUTH_SOCK" ]
