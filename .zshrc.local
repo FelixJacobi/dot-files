@@ -1,3 +1,6 @@
+# Zsh uses HOST, but the VTE prompt hook reads HOSTNAME.
+: "${HOSTNAME:=${HOST:-localhost}}"
+
 # We're on macOS with Homebrew
 if [[ $OSTYPE == darwin* ]] && command -v brew &> /dev/null
 then
