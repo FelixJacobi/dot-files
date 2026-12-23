@@ -443,12 +443,12 @@ configure_memory_oom_mitigation() {
   run_root_with_apt "$host" '
     set -e
     if [ -d /etc/initramfs-tools ] && command -v update-initramfs >/dev/null; then
-      modules=/etc/initramfs-tools/modules
-      if ! grep -Eq "^[[:space:]]*zstd([[:space:]]|$)" "$modules" 2>/dev/null; then
-        printf "\nzstd\n" >> "$modules"
+      initramfs_modules_file=/etc/initramfs-tools/modules
+      if ! grep -Eq "^[[:space:]]*zstd([[:space:]]|$)" "$initramfs_modules_file" 2>/dev/null; then
+        printf "\nzstd\n" >> "$initramfs_modules_file"
       fi
       for image in /boot/initrd.img-*; do
-        if [ -f "$image" ] && [ "$modules" -nt "$image" ]; then
+        if [ -f "$image" ] && [ "$initramfs_modules_file" -nt "$image" ]; then
           update-initramfs -u -k all
           break
         fi
