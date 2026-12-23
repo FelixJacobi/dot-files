@@ -832,12 +832,17 @@ EOF
     fi
     . /etc/os-release
     suite_prefix=\"\${VERSION_CODENAME:-trixie}\"
-    cat << EOF > /etc/apt/sources.list.d/iserv.list
+    # On Client v2, iservchk generates the IServ entries in /etc/apt/sources.list.
+    if [ \"\$(dpkg-query -W -f='\${Status}' iserv-client-v2 2>/dev/null)\" = 'install ok installed' ]; then
+      rm -f /etc/apt/sources.list.d/iserv.list
+    else
+      cat << EOF > /etc/apt/sources.list.d/iserv.list
 deb [signed-by=/usr/share/iserv/security/apt-keys/iserv.gpg] https://update.iserv.eu/debian/ \${suite_prefix}-unstable main contrib
 deb [signed-by=/usr/share/iserv/security/apt-keys/iserv.gpg] https://update.iserv.eu/debian/ unstable main
 deb [signed-by=/usr/share/iserv/security/apt-keys/iserv.gpg] https://cert.update.iserv.eu/debian/ \${suite_prefix}-unstable non-free
 deb [signed-by=/usr/share/iserv/security/apt-keys/iserv.gpg] https://cert.update.iserv.eu/debian/ unstable non-free
 EOF
+    fi
     cat << EOF > /etc/apt/sources.list.d/stsbl.list
 deb https://repository.stsbl.de/debian unstable main
 deb https://repository.stsbl.de/debian unstable non-free
