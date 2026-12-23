@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# rdp-connect
+# Connects to a workstation's GNOME Remote Desktop session via Remmina.
+# Uses the same host aliases and env overrides as sync-ai-agents:
+#   - arbeit  -> ${SYNC_WORKSTATION_ARBEIT_HOST:-felix.iserv.iserv.eu}
+#   - posh    -> ${SYNC_WORKSTATION_POSH_HOST:-posh-wlan.jacobi-bs.de}
+#   - sporty  -> ${SYNC_WORKSTATION_SPORTY_HOST:-sporty-wlan.jacobi-bs.de}
+#   - scary   -> ${SYNC_WORKSTATION_SCARY_HOST:-scary.jacobi-bs.de}
+#
+# Credentials are loaded from the target host's
+# ~/.config/gnome-remote-desktop/credentials (locally or via SSH).
+#
+# Usage:
+#   rdp-connect [options] <host-or-alias>
+#
+# Options:
+#   --login         Connect to Remote Login / GDM system daemon (default, port 3389)
+#   --sharing       Connect to Desktop Sharing user daemon (port 3390)
+#   --port PORT     Override RDP port
+#   --no-password   Create profile without storing password
+#   --dry-run       Show resolved connection details without launching Remmina
+#   --list          List known workstation aliases
+#   -h, --help      Show this help
+# ==============================================================================
+
+set -euo pipefail
+
+: "${SYNC_WORKSTATION_ARBEIT_HOST:=felix.iserv.iserv.eu}"
+: "${SYNC_WORKSTATION_POSH_HOST:=posh-wlan.jacobi-bs.de}"
+: "${SYNC_WORKSTATION_SPORTY_HOST:=sporty-wlan.jacobi-bs.de}"
+: "${SYNC_WORKSTATION_SCARY_HOST:=scary.jacobi-bs.de}"
+
+MODE="login"
+PORT_OVERRIDE=""
+STORE_PASS=1
+DRY_RUN=0
+TARGET_ARG=""
+
+usage() {
+  sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+die() {
+  printf '\033[1;31mERROR: %s\033[0m\n' "$1" >&2
+  exit 1
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --login)
+      MODE="login"
+      ;;
+    --sharing)
+      MODE="sharing"
+      ;;
+    --port)
+      shift
+      [ "$#" -gt 0 ] || die "--port requires a value"
+      PORT_OVERRIDE="$1"
+      ;;
+    --no-password)
+      STORE_PASS=0
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      ;;
+    --list)
+      cat <<EOF
+arbeit  -> ${SYNC_WORKSTATION_ARBEIT_HOST}
+posh    -> ${SYNC_WORKSTATION_POSH_HOST}
+sporty  -> ${SYNC_WORKSTATION_SPORTY_HOST}
+scary   -> ${SYNC_WORKSTATION_SCARY_HOST}
+EOF
+      exit 0
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -*)
+      die "Unknown option: $1"
+      ;;
+    *)
+      [ -z "$TARGET_ARG" ] || die "Unexpected extra argument: $1"
+      TARGET_ARG="$1"
+      ;;
+  esac
+  shift
+done
+
+[ -n "$TARGET_ARG" ] || { usage; exit 1; }
+
+resolve_host() {
+  case "$1" in
+    arbeit) printf '%s' "$SYNC_WORKSTATION_ARBEIT_HOST" ;;
+    posh)   printf '%s' "$SYNC_WORKSTATION_POSH_HOST" ;;
+    sporty) printf '%s' "$SYNC_WORKSTATION_SPORTY_HOST" ;;
+    scary)  printf '%s' "$SYNC_WORKSTATION_SCARY_HOST" ;;
+    *)      printf '%s' "$1" ;;
+  esac
+}
+
+is_local_host() {
+  local host="$1"
+  local local_fqdn local_short h_short l_short
+  local_fqdn="$(hostname -f 2>/dev/null || hostname)"
+  local_short="$(hostname -s 2>/dev/null || hostname)"
+  h_short="${host%%.*}"
+  h_short="${h_short%-wlan}"
+  l_short="${local_short%-wlan}"
+  if [ "$host" = "localhost" ] || [ "$host" = "$local_fqdn" ] || [ "$host" = "$local_short" ] || [ "$h_short" = "$l_short" ]; then
+    return 0
+  fi
+  return 1
+}
+
+read_field() {
+  local key="$1"
+  local data="$2"
+  printf '%s\n' "$data" | awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); print; exit }'
+}
+
+TARGET_HOST="$(resolve_host "$TARGET_ARG")"
+SAFE_NAME="$(printf '%s' "$TARGET_ARG" | tr -c 'a-zA-Z0-9._-' '_')"
+PROFILE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/remmina"
+PROFILE_FILE="${PROFILE_DIR}/grd-${SAFE_NAME}-${MODE}.remmina"
+
+# Build SSH options matching sync-ai-agents / ssh-conventions
+ssh_opts=("-o" "ConnectTimeout=8" "-o" "ClearAllForwardings=yes" "-o" "ForwardAgent=no")
+case "$TARGET_HOST" in
+  "$SYNC_WORKSTATION_POSH_HOST"|"$SYNC_WORKSTATION_SPORTY_HOST"|posh*|sporty*)
+    ssh_opts=("-4" "${ssh_opts[@]}")
+    ;;
+esac
+
+if is_local_host "$TARGET_HOST"; then
+  CREDS_DATA="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/gnome-remote-desktop/credentials" 2>/dev/null || true)"
+else
+  CREDS_DATA="$(ssh "${ssh_opts[@]}" "$TARGET_HOST" 'cat "${XDG_CONFIG_HOME:-$HOME/.config}/gnome-remote-desktop/credentials"' 2>/dev/null || true)"
+fi
+
+if [ -z "$CREDS_DATA" ]; then
+  if [ "$DRY_RUN" -eq 1 ]; then
+    RDP_USER="${USER:-felix}"
+    RDP_PASS=""
+    PORT_LOGIN="3389"
+    PORT_SHARING="3390"
+  else
+    die "Could not read ~/.config/gnome-remote-desktop/credentials from ${TARGET_HOST}. Run setup-gnome-remote-desktop on that host first."
+  fi
+else
+  RDP_USER="$(read_field "USERNAME" "$CREDS_DATA")"
+  RDP_PASS="$(read_field "PASSWORD" "$CREDS_DATA")"
+  PORT_LOGIN="$(read_field "PORT_LOGIN" "$CREDS_DATA")"
+  PORT_SHARING="$(read_field "PORT_SHARING" "$CREDS_DATA")"
+fi
+
+if [ -n "$PORT_OVERRIDE" ]; then
+  RDP_PORT="$PORT_OVERRIDE"
+elif [ "$MODE" = "sharing" ]; then
+  RDP_PORT="${PORT_SHARING:-3390}"
+else
+  RDP_PORT="${PORT_LOGIN:-3389}"
+fi
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  printf 'host=%s\nmode=%s\nport=%s\nusername=%s\nhas_password=%s\nprofile=%s\n' \
+    "$TARGET_HOST" "$MODE" "$RDP_PORT" "${RDP_USER:-}" "$([ -n "${RDP_PASS:-}" ] && echo yes || echo no)" "$PROFILE_FILE"
+  exit 0
+fi
+
+command -v remmina >/dev/null 2>&1 || die "remmina is not installed"
+
+ENCRYPTED_PASS=""
+if [ "$STORE_PASS" -eq 1 ] && [ -n "$RDP_PASS" ]; then
+  if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    ENCRYPTED_PASS="$(printf '%s\n' "$RDP_PASS" | remmina --encrypt-password 2>/dev/null | tail -n 1 || true)"
+  fi
+fi
+
+mkdir -p "$PROFILE_DIR"
+chmod 700 "$PROFILE_DIR"
+umask 077
+cat > "$PROFILE_FILE" <<EOF
+[remmina]
+name=${TARGET_ARG} (${MODE})
+protocol=RDP
+server=${TARGET_HOST}:${RDP_PORT}
+username=${RDP_USER}
+password=${ENCRYPTED_PASS}
+security=tls
+ignore-tls-errors=1
+colordepth=99
+dynamic_resolution_update=1
+scale=1
+viewmode=1
+window_maximize=1
+group=Workstations
+EOF
+chmod 600 "$PROFILE_FILE"
+
+if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+  printf 'Profile written to %s (no graphical display detected to launch Remmina).\n' "$PROFILE_FILE"
+  exit 0
+fi
+
+if [ "$STORE_PASS" -eq 1 ] && [ -n "$RDP_PASS" ] && [ -z "$ENCRYPTED_PASS" ]; then
+  printf 'WARN: Could not auto-encrypt password via remmina --encrypt-password; enter it once in Remmina or copy from %s:~/.config/gnome-remote-desktop/credentials\n' "$TARGET_HOST" >&2
+fi
+
+exec remmina --connect "$PROFILE_FILE"

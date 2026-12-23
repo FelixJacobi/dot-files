@@ -1,0 +1,290 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# setup-gnome-remote-desktop
+# Configures GNOME Remote Desktop (GNOME 46+/48+, Debian 13 trixie) so that it
+# is fully compatible with GNOME Settings (Systemeinstellungen -> System ->
+# Remote Desktop):
+#   - Desktop Sharing (Bildschirmfreigabe, user daemon, negotiate-port enabled,
+#     view-only disabled for full remote control)
+#   - Remote Login (Remote-Anmeldung, system daemon / GDM, port 3389)
+#
+# Credentials are reused from existing ~/.config/gnome-remote-desktop/credentials
+# or generated and persisted there (chmod 600).
+#
+# Usage:
+#   setup-gnome-remote-desktop [options]
+#
+# Options:
+#   --user-only         Configure only Desktop Sharing (user daemon, no sudo)
+#   --system-only       Configure only Remote Login (system daemon, needs sudo)
+#   --username USER     Override RDP username (default: current user)
+#   --login-port PORT   Port for Remote Login system daemon (default: 3389)
+#   --sharing-port PORT Preferred port for Desktop Sharing (default: 3390)
+#   --force-cert        Regenerate self-signed TLS certificates
+#   --show-credentials  Print stored credentials (and exit)
+#   -h, --help          Show this help
+# ==============================================================================
+
+set -euo pipefail
+
+DO_USER=1
+DO_SYSTEM=1
+FORCE_CERT=0
+SHOW_CREDS=0
+RDP_USER_OVERRIDE=""
+LOGIN_PORT="3389"
+SHARING_PORT="3390"
+
+CREDS_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/gnome-remote-desktop"
+CREDS_FILE="${CREDS_DIR}/credentials"
+USER_GRD_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-remote-desktop"
+USER_TLS_CERT="${USER_GRD_DIR}/tls.crt"
+USER_TLS_KEY="${USER_GRD_DIR}/tls.key"
+SYS_GRD_DIR="/var/lib/gnome-remote-desktop/.local/share/gnome-remote-desktop"
+SYS_TLS_CERT="${SYS_GRD_DIR}/tls.crt"
+SYS_TLS_KEY="${SYS_GRD_DIR}/tls.key"
+
+usage() {
+  sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+log() {
+  printf '\033[1;34m==> %s\033[0m\n' "$1"
+}
+
+warn() {
+  printf '\033[1;33mWARN: %s\033[0m\n' "$1" >&2
+}
+
+die() {
+  printf '\033[1;31mERROR: %s\033[0m\n' "$1" >&2
+  exit 1
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --user-only)
+      DO_USER=1
+      DO_SYSTEM=0
+      ;;
+    --system-only)
+      DO_USER=0
+      DO_SYSTEM=1
+      ;;
+    --username)
+      shift
+      [ "$#" -gt 0 ] || die "--username requires a value"
+      RDP_USER_OVERRIDE="$1"
+      ;;
+    --login-port)
+      shift
+      [ "$#" -gt 0 ] || die "--login-port requires a value"
+      LOGIN_PORT="$1"
+      ;;
+    --sharing-port)
+      shift
+      [ "$#" -gt 0 ] || die "--sharing-port requires a value"
+      SHARING_PORT="$1"
+      ;;
+    --force-cert)
+      FORCE_CERT=1
+      ;;
+    --show-credentials)
+      SHOW_CREDS=1
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "Unknown option: $1"
+      ;;
+  esac
+  shift
+done
+
+read_cred_field() {
+  local key="$1"
+  local file="$2"
+  [ -f "$file" ] || return 0
+  awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$file"
+}
+
+ensure_credentials() {
+  mkdir -p "$CREDS_DIR"
+  chmod 700 "$CREDS_DIR"
+
+  local username password login_port sharing_port
+  username="$(read_cred_field "USERNAME" "$CREDS_FILE")"
+  password="$(read_cred_field "PASSWORD" "$CREDS_FILE")"
+  login_port="$(read_cred_field "PORT_LOGIN" "$CREDS_FILE")"
+  sharing_port="$(read_cred_field "PORT_SHARING" "$CREDS_FILE")"
+
+  if [ -n "$RDP_USER_OVERRIDE" ]; then
+    username="$RDP_USER_OVERRIDE"
+  fi
+  if [ -z "$username" ]; then
+    username="$(id -un)"
+  fi
+  if [ -z "$password" ]; then
+    command -v openssl >/dev/null 2>&1 || die "openssl is required to generate a password"
+    password="$(openssl rand -base64 32 | tr -d '/+=\n' | head -c 24)"
+    log "Generated new RDP password and saved it to ${CREDS_FILE}"
+  else
+    log "Reusing existing RDP credentials from ${CREDS_FILE}"
+  fi
+  if [ -z "$login_port" ]; then
+    login_port="$LOGIN_PORT"
+  fi
+  if [ -z "$sharing_port" ]; then
+    sharing_port="$SHARING_PORT"
+  fi
+
+  umask 077
+  cat > "$CREDS_FILE" <<EOF
+USERNAME=${username}
+PASSWORD=${password}
+PORT_LOGIN=${login_port}
+PORT_SHARING=${sharing_port}
+EOF
+  chmod 600 "$CREDS_FILE"
+
+  RDP_USER="$username"
+  RDP_PASS="$password"
+  LOGIN_PORT="$login_port"
+  SHARING_PORT="$sharing_port"
+}
+
+if [ "$SHOW_CREDS" -eq 1 ]; then
+  [ -f "$CREDS_FILE" ] || die "Credentials file not found: ${CREDS_FILE}"
+  cat "$CREDS_FILE"
+  exit 0
+fi
+
+command -v grdctl >/dev/null 2>&1 || die "grdctl is not installed (install package gnome-remote-desktop)"
+command -v openssl >/dev/null 2>&1 || die "openssl is not installed"
+
+# Ensure DBUS_SESSION_BUS_ADDRESS is available for user gsettings/grdctl/systemctl calls
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+  uid="$(id -u)"
+  if [ -S "/run/user/${uid}/bus" ]; then
+    export XDG_RUNTIME_DIR="/run/user/${uid}"
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${uid}/bus"
+  fi
+fi
+
+HOSTNAME_FQDN="$(hostname -f 2>/dev/null || hostname)"
+
+ensure_credentials
+
+generate_cert() {
+  local cert="$1"
+  local key="$2"
+  local owner="${3:-}"
+  local dir
+  dir="$(dirname "$cert")"
+
+  if [ -n "$owner" ]; then
+    sudo mkdir -p "$dir"
+    sudo chown "${owner}:${owner}" "$dir"
+    sudo chmod 700 "$dir"
+    if [ "$FORCE_CERT" -eq 1 ] || [ ! -s "$cert" ] || [ ! -s "$key" ]; then
+      log "Generating self-signed TLS certificate for ${owner} (${HOSTNAME_FQDN})"
+      sudo -u "$owner" openssl req -new -newkey rsa:4096 -days 1825 -nodes -x509 \
+        -subj "/CN=${HOSTNAME_FQDN}" \
+        -addext "subjectAltName=DNS:${HOSTNAME_FQDN},DNS:$(hostname -s 2>/dev/null || hostname)" \
+        -out "$cert" -keyout "$key" >/dev/null 2>&1
+      sudo chmod 600 "$key"
+      sudo chmod 644 "$cert"
+    else
+      log "Reusing existing TLS certificate: ${cert}"
+    fi
+  else
+    mkdir -p "$dir"
+    chmod 700 "$dir"
+    if [ "$FORCE_CERT" -eq 1 ] || [ ! -s "$cert" ] || [ ! -s "$key" ]; then
+      log "Generating self-signed TLS certificate for user (${HOSTNAME_FQDN})"
+      openssl req -new -newkey rsa:4096 -days 1825 -nodes -x509 \
+        -subj "/CN=${HOSTNAME_FQDN}" \
+        -addext "subjectAltName=DNS:${HOSTNAME_FQDN},DNS:$(hostname -s 2>/dev/null || hostname)" \
+        -out "$cert" -keyout "$key" >/dev/null 2>&1
+      chmod 600 "$key"
+      chmod 644 "$cert"
+    else
+      log "Reusing existing TLS certificate: ${cert}"
+    fi
+  fi
+}
+
+configure_user() {
+  log "Configuring Desktop Sharing (user daemon, GNOME Settings compatible)"
+  generate_cert "$USER_TLS_CERT" "$USER_TLS_KEY"
+
+  # Write exact GSettings keys that GNOME Settings -> System -> Remote Desktop uses
+  grdctl rdp set-tls-key "$USER_TLS_KEY"
+  grdctl rdp set-tls-cert "$USER_TLS_CERT"
+  grdctl rdp set-port "$SHARING_PORT"
+  grdctl rdp enable-port-negotiation
+  grdctl rdp disable-view-only
+
+  # grdctl rdp set-credentials stores in GNOME Keyring (libsecret) when unlocked
+  if ! printf '%s\n%s\n' "$RDP_USER" "$RDP_PASS" | grdctl rdp set-credentials "$RDP_USER" "$RDP_PASS" >/dev/null 2>&1; then
+    if ! grdctl rdp set-credentials "$RDP_USER" "$RDP_PASS"; then
+      warn "Could not set user RDP credentials via grdctl (is the GNOME login keyring unlocked?)."
+      warn "Run 'keyring-unlock' or set them once in GNOME Settings -> System -> Remote Desktop."
+    fi
+  fi
+
+  grdctl rdp enable
+
+  # Match mirror-primary default expected by GNOME Settings
+  if command -v gsettings >/dev/null 2>&1; then
+    gsettings set org.gnome.desktop.remote-desktop.rdp screen-share-mode 'mirror-primary' || true
+  fi
+
+  if systemctl --user enable --now gnome-remote-desktop.service >/dev/null 2>&1; then
+    log "User service gnome-remote-desktop.service enabled and started"
+  else
+    warn "Could not enable/start user gnome-remote-desktop.service (no active graphical/user systemd session?)"
+  fi
+}
+
+configure_system() {
+  log "Configuring Remote Login (system daemon / GDM, port ${LOGIN_PORT})"
+  if ! id gnome-remote-desktop >/dev/null 2>&1; then
+    die "System user 'gnome-remote-desktop' does not exist"
+  fi
+
+  # Determine actual home directory of gnome-remote-desktop user (Debian uses /var/lib/gnome-remote-desktop or /nonexistent)
+  local grd_home
+  grd_home="$(getent passwd gnome-remote-desktop | cut -d: -f6 || true)"
+  if [ -z "$grd_home" ] || [ "$grd_home" = "/nonexistent" ] || [ "$grd_home" = "/" ]; then
+    SYS_GRD_DIR="/etc/gnome-remote-desktop"
+  else
+    SYS_GRD_DIR="${grd_home}/.local/share/gnome-remote-desktop"
+  fi
+  SYS_TLS_CERT="${SYS_GRD_DIR}/tls.crt"
+  SYS_TLS_KEY="${SYS_GRD_DIR}/tls.key"
+
+  generate_cert "$SYS_TLS_CERT" "$SYS_TLS_KEY" "gnome-remote-desktop"
+
+  sudo grdctl --system rdp set-tls-key "$SYS_TLS_KEY"
+  sudo grdctl --system rdp set-tls-cert "$SYS_TLS_CERT"
+  sudo grdctl --system rdp set-port "$LOGIN_PORT"
+  sudo grdctl --system rdp set-credentials "$RDP_USER" "$RDP_PASS"
+  sudo grdctl --system rdp enable
+
+  sudo systemctl enable --now gnome-remote-desktop.service
+  log "System service gnome-remote-desktop.service enabled and started on port ${LOGIN_PORT}"
+}
+
+if [ "$DO_USER" -eq 1 ]; then
+  configure_user
+fi
+
+if [ "$DO_SYSTEM" -eq 1 ]; then
+  configure_system
+fi
+
+log "Done. Credentials stored in ${CREDS_FILE} (mode 600)."
+log "Connect from any workstation with: rdp-connect $(hostname -s 2>/dev/null || hostname)"
