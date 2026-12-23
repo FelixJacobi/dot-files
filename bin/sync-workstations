@@ -1064,7 +1064,7 @@ EOF
   run_user "$host" "no" "
     set -e
     if [ -x /usr/bin/onedrive ] && [ -f \"${rhome}/.config/onedrive/config\" ]; then
-      rm -f \"${rhome}/.config/onedrive/items-dryrun.sqlite3\"*
+      find \"${rhome}/.config/onedrive\" -maxdepth 1 -name 'items-dryrun.sqlite3*' ! -type d -delete
       expected_hash=\$(sha256sum \"${rhome}/.config/onedrive/config\" | awk '{printf \"%s\", \$1}')
       current_hash=\"\"
       if [ -f \"${rhome}/.config/onedrive/.config.hash\" ] && iconv -f UTF-8 -t UTF-8 \"${rhome}/.config/onedrive/.config.hash\" >/dev/null 2>&1; then
