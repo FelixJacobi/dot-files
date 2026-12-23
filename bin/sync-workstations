@@ -431,6 +431,7 @@ configure_i915_grub() {
 # Step 2a: Memory / OOM Mitigation (zswap, earlyoom)
 #   - Enables zswap live (zstd with lz4 fallback, max_pool_percent=25, shrinker)
 #     and persists the parameters in /etc/default/grub + update-grub.
+#   - Includes the zstd kernel module in initramfs-tools images.
 #   - Installs and enables earlyoom with --avoid protection for gnome-shell,
 #     display servers, gdm, systemd, sshd, and dbus-daemon.
 #   - Excludes Claude Desktop, ChatGPT, Codex, agy and Claude Code from earlyoom victim selection.
@@ -441,6 +442,19 @@ configure_memory_oom_mitigation() {
   # shellcheck disable=SC2016
   run_root_with_apt "$host" '
     set -e
+    if [ -d /etc/initramfs-tools ] && command -v update-initramfs >/dev/null; then
+      modules=/etc/initramfs-tools/modules
+      if ! grep -Eq "^[[:space:]]*zstd([[:space:]]|$)" "$modules" 2>/dev/null; then
+        printf "\nzstd\n" >> "$modules"
+      fi
+      for image in /boot/initrd.img-*; do
+        if [ -f "$image" ] && [ "$modules" -nt "$image" ]; then
+          update-initramfs -u -k all
+          break
+        fi
+      done
+    fi
+
     if [ -e /sys/module/zswap/parameters/enabled ]; then
       echo zstd > /sys/module/zswap/parameters/compressor 2>/dev/null || echo lz4 > /sys/module/zswap/parameters/compressor 2>/dev/null || true
       echo 25 > /sys/module/zswap/parameters/max_pool_percent 2>/dev/null || true
