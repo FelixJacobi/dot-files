@@ -200,6 +200,32 @@ run_root() {
   fi
 }
 
+fix_workstation_sudoers_mode() {
+  local host="$1"
+  run_root "$host" "python3 - /etc/sudoers.d" <<'PYTHON'
+import os
+import stat
+import sys
+
+try:
+    directory = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+except FileNotFoundError:
+    sys.exit(0)
+
+try:
+    if not stat.S_ISREG(os.stat("local", dir_fd=directory, follow_symlinks=False).st_mode):
+        sys.exit(0)
+    # Pin the file so a path replacement cannot redirect the mode change.
+    fd = os.open("local", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+except FileNotFoundError:
+    sys.exit(0)
+
+mode = os.fstat(fd).st_mode
+if stat.S_ISREG(mode) and stat.S_IMODE(mode) != 0o440:
+    os.fchmod(fd, 0o440)
+PYTHON
+}
+
 # Keep workstation SSH settings in a Debian-style drop-in.
 sync_workstation_sshd_dropin() (
   set -e
@@ -1422,6 +1448,7 @@ for host in "${TARGETS[@]}"; do
     continue
   fi
 
+  fix_workstation_sudoers_mode "$host"
   configure_power_settings "$host"
   configure_i915_grub "$host"
   configure_memory_oom_mitigation "$host"
