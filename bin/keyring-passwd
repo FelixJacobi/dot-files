@@ -1,0 +1,69 @@
+#!/usr/bin/env zsh
+# Change the GNOME keyring "login" collection master password without a GUI
+# prompter, e.g. in an SSH session or when pasting long passwords is awkward.
+#
+# The passwords are sent to the running (systemd-managed) gnome-keyring-daemon
+# over D-Bus via org.gnome.keyring.InternalUnsupportedGuiltRiddenInterface
+# .ChangeWithMasterPassword. That interface is private to gnome-keyring and may
+# change in future versions.
+set -u
+uid=$(id -u)
+
+# Dot-files are used on headless servers too: only act on GNOME hosts.
+if ! (( $+commands[gnome-shell] && $+commands[gnome-keyring-daemon] )); then
+  echo "keyring-passwd: GNOME (gnome-shell, gnome-keyring-daemon) is not installed." >&2
+  exit 1
+fi
+
+if [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} ]]; then
+  export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus"
+fi
+
+# Undo a manual takeover by an earlier "gnome-keyring-daemon --unlock" run, so
+# the systemd instance owns org.freedesktop.secrets again.
+if pgrep -u "$uid" -f '^gnome-keyring-daemon --' >/dev/null; then
+  pkill -u "$uid" -f '^gnome-keyring-daemon --' && echo "Stopped manually started keyring daemon."
+  sleep 1
+fi
+if ! systemctl --user is-active --quiet gnome-keyring-daemon.service; then
+  systemctl --user start gnome-keyring-daemon.socket gnome-keyring-daemon.service || exit 1
+fi
+
+exec python3 -I -c '
+import getpass, sys
+
+try:
+    import dbus
+except ImportError:
+    sys.exit("keyring-passwd: python3-dbus is not installed.")
+
+LOGIN = dbus.ObjectPath("/org/freedesktop/secrets/collection/login")
+bus = dbus.SessionBus()
+svc = bus.get_object("org.freedesktop.secrets", "/org/freedesktop/secrets")
+
+_, session = dbus.Interface(svc, "org.freedesktop.Secret.Service").OpenSession(
+    "plain", dbus.String("", variant_level=1))
+
+try:
+    old_pw = getpass.getpass("Current keyring (login) password: ")
+    new_pw = getpass.getpass("New keyring (login) password: ")
+    confirm_pw = getpass.getpass("Confirm new keyring (login) password: ")
+except (EOFError, KeyboardInterrupt):
+    print()
+    sys.exit(1)
+
+if new_pw != confirm_pw:
+    sys.exit("Passwords do not match.")
+
+old_secret = dbus.Struct((session, dbus.ByteArray(b""), dbus.ByteArray(old_pw.encode("utf-8")), "text/plain"),
+                         signature="oayays")
+new_secret = dbus.Struct((session, dbus.ByteArray(b""), dbus.ByteArray(new_pw.encode("utf-8")), "text/plain"),
+                         signature="oayays")
+try:
+    dbus.Interface(svc, "org.gnome.keyring.InternalUnsupportedGuiltRiddenInterface") \
+        .ChangeWithMasterPassword(LOGIN, old_secret, new_secret)
+except dbus.DBusException as e:
+    sys.exit("Password change failed: %s" % (e.get_dbus_message() or e.get_dbus_name()))
+
+print("Keyring password changed.")
+'
