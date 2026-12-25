@@ -793,6 +793,12 @@ EOF
     echo 'fs.inotify.max_user_watches = 524288' > /etc/sysctl.d/inotify.conf
     sysctl --system >/dev/null 2>&1 || true
 
+    # Carry over the configured client certificate identity.
+    if [ -f /etc/iserv/client-cert/config ] && [ ! -e /etc/iserv/cert/config ] && [ ! -L /etc/iserv/cert/config ]; then
+      install -d -m 0755 /etc/iserv/cert
+      cp -p --no-clobber /etc/iserv/client-cert/config /etc/iserv/cert/config
+    fi
+
     # 8. Exim4 smarthost TLS configuration
     if [ -f /etc/exim4/conf.d/transport/30_exim4-config_remote_smtp_smarthost ]; then
       if ! grep -q 'group = ssl-cert' /etc/exim4/conf.d/transport/30_exim4-config_remote_smtp_smarthost; then
