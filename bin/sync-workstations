@@ -42,7 +42,7 @@
 #   9. Install Homebrew (`/home/linuxbrew/.linuxbrew`), repair corrupted 0-byte
 #      git objects in taps, dump Brewfile with `trusted: true` on third-party taps
 #      and formulas, run `brew bundle` + `brew upgrade` using `/tmp` cache/logs
-#      (`HOME=/tmp/... HOMEBREW_CACHE=/tmp/...`) to avoid ecryptfs filename-length
+#      and persist tap trust in the user configuration. Temporary caches avoid ecryptfs filename-length
 #      and lock errors on `posh`, and maintain backward-compatible Caskroom
 #      version symlinks for `antigravity-cli` so running sandboxes don't break.
 #  10. Setup `~/.engram` repository (`git@git.jacobi-bs.de:ai/dot-engram.git`),
@@ -927,7 +927,7 @@ PATH=${rhome}/bin:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin
 0 12 * * * [ -x ~/bin/phive ] && { ~/bin/phive self-update > /dev/null || { rm -rf ~/.phive/http-cache && ~/bin/phive self-update > /dev/null; }; }
 0 12 * * * [ -x ~/bin/phive ] && [ -f ~/bin/.phive/phars.xml ] && (cd ~/bin && ~/bin/phive update > /dev/null || true)
 0 12 * * * [ -x ~/bin/symfony ] && { ~/bin/symfony self-update -y > /dev/null; rm -f ~/bin/__symfony__bak; }
-0 12 * * * [ -x /home/linuxbrew/.linuxbrew/bin/brew ] && HOME=/tmp/felix-brew-home HOMEBREW_CACHE=/tmp/felix-brew-cache HOMEBREW_LOGS=/tmp/felix-brew-logs XDG_CACHE_HOME=/tmp/felix-brew-cache /bin/bash -c \"mkdir -p /tmp/felix-brew-home /tmp/felix-brew-cache /tmp/felix-brew-logs && /home/linuxbrew/.linuxbrew/bin/brew update -q && NONINTERACTIVE=1 /home/linuxbrew/.linuxbrew/bin/brew upgrade -q && rm -rf /tmp/felix-brew-home /tmp/felix-brew-cache /tmp/felix-brew-logs\"
+0 12 * * * [ -x /home/linuxbrew/.linuxbrew/bin/brew ] && HOMEBREW_CACHE=/tmp/felix-brew-cache HOMEBREW_LOGS=/tmp/felix-brew-logs XDG_CACHE_HOME=/tmp/felix-brew-cache /bin/bash -c \"mkdir -p /tmp/felix-brew-cache /tmp/felix-brew-logs && /home/linuxbrew/.linuxbrew/bin/brew update -q && NONINTERACTIVE=1 /home/linuxbrew/.linuxbrew/bin/brew upgrade -q && rm -rf /tmp/felix-brew-cache /tmp/felix-brew-logs\"
 EOF
   "
 
@@ -1247,8 +1247,8 @@ PY
 #     its explicit GitHub URL) so `brew bundle` does not fail on untrusted taps.
 #   - Delete corrupted 0-byte git objects in `/home/linuxbrew/.linuxbrew` taps
 #     and repair with `git fetch` or `brew update-reset`.
-#   - Run `brew` with temporary `/tmp/felix-brew-{home,cache,logs}` directories
-#     (`HOME`, `HOMEBREW_CACHE`, `HOMEBREW_LOGS`, `XDG_CACHE_HOME`) so ecryptfs
+#   - Keep tap trust in the user configuration for interactive and scheduled updates.
+#   - Run `brew` with temporary cache and log directories so ecryptfs
 #     home directories (like on `posh`) never fail on long cache filenames or
 #     lock errors.
 #   - Preserve backward-compatible version symlinks in
@@ -1260,6 +1260,16 @@ configure_homebrew() {
   local host="$1"
   local ruser="$2"
   log "$host" "Ensuring Homebrew is installed, taps are healthy, and Brewfile is synced"
+
+  local -a trusted_taps=(
+    ddev/ddev
+    gentleman-programming/tap
+    hashicorp/tap
+    https://github.com/mrjefflarry/redmine-cli
+    passbolt/tap
+    rossnoah/tap
+  )
+  HOMEBREW_NO_AUTO_UPDATE=1 /home/linuxbrew/.linuxbrew/bin/brew trust --tap "${trusted_taps[@]}"
 
   local tmp_brewfile
   tmp_brewfile="$(mktemp)"
@@ -1336,17 +1346,17 @@ PY
       git -C "$repo_dir" fetch --all --prune || brew update-reset "$repo_dir" || rm -rf "$repo_dir"
     done < <(find /home/linuxbrew/.linuxbrew -path "*/.git/objects/*" -type f -empty -print0 2>/dev/null || true)
 
-    # Use temporary directories in /tmp for HOME/CACHE/LOGS so ecryptfs homes do not fail
-    mkdir -p /tmp/felix-brew-home /tmp/felix-brew-cache /tmp/felix-brew-logs
-    export HOME=/tmp/felix-brew-home
+    # Keep HOME for the trust store and use temporary cache and log directories.
+    mkdir -p /tmp/felix-brew-cache /tmp/felix-brew-logs
     export HOMEBREW_CACHE=/tmp/felix-brew-cache
     export HOMEBREW_LOGS=/tmp/felix-brew-logs
     export XDG_CACHE_HOME=/tmp/felix-brew-cache
 
+    HOMEBREW_NO_AUTO_UPDATE=1 brew trust --tap ' "${trusted_taps[*]}" '
     brew update --auto-update || brew update-reset
     brew bundle --file=/tmp/Brewfile.sync || true
     NONINTERACTIVE=1 brew upgrade </dev/null || true
-    rm -rf /tmp/felix-brew-home /tmp/felix-brew-cache /tmp/felix-brew-logs /tmp/Brewfile.sync
+    rm -rf /tmp/felix-brew-cache /tmp/felix-brew-logs /tmp/Brewfile.sync
 
     # Workaround: Ensure any previously present antigravity-cli Caskroom version
     # directory is symlinked to the newest installed version so a running
