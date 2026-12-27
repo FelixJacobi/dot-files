@@ -58,7 +58,7 @@
 #   If no hosts are given, runs on:
 #     $SYNC_WORKSTATION_ARBEIT_HOST (default: arbeit.jacobi-bs.de)
 #     $SYNC_WORKSTATION_POSH_HOST   (default: posh-wlan.jacobi-bs.de)
-#     $SYNC_WORKSTATION_SPORTY_HOST (default: sporty-wlan.jacobi-bs.de)
+#     $SYNC_WORKSTATION_SPORTY_HOST (default: sporty-wlan.jacobi-bs.de, LAN fallback)
 #     $SYNC_WORKSTATION_SCARY_HOST  (default: scary.jacobi-bs.de)
 # ==============================================================================
 
@@ -154,6 +154,9 @@ ssh_opts_for_host() {
   local need_agent="${2:-no}"
   local opts=("-o" "ConnectTimeout=8" "-o" "ClearAllForwardings=yes")
   case "$host" in
+    sporty.jacobi-bs.de)
+      # The LAN name can also be reached over IPv6.
+      ;;
     "$SYNC_WORKSTATION_POSH_HOST"|"$SYNC_WORKSTATION_SPORTY_HOST"|posh*|sporty*)
       opts=("-4" "${opts[@]}")
       ;;
@@ -191,6 +194,38 @@ cleanup_ssh_control_masters() {
     ssh -S "${SSH_MASTER_SOCKETS[$destination]}" -O exit -- "$destination" >/dev/null 2>&1 || true
   done
   rm -rf -- "$SSH_MASTER_DIR"
+}
+
+prepare_sync_host() {
+  local host="$1" candidate
+  local candidates=("$host")
+  if is_local_host "$host"; then
+    open_ssh_master localhost root@localhost no || return 1
+    SYNC_HOSTS+=("$host")
+    return 0
+  fi
+
+  case "$host" in
+    sporty.jacobi-bs.de) candidates+=(sporty-wlan.jacobi-bs.de) ;;
+    sporty-wlan.jacobi-bs.de) candidates+=(sporty.jacobi-bs.de) ;;
+  esac
+
+  for candidate in "${candidates[@]}"; do
+    if open_ssh_master "$candidate" "$candidate" yes &&
+        open_ssh_master "$candidate" "root@$candidate" no; then
+      SYNC_HOSTS+=("$candidate")
+      return 0
+    fi
+  done
+  return 1
+}
+
+check_ssh_master() {
+  local destination="$1"
+  if ! ssh -S "${SSH_MASTER_SOCKETS[$destination]}" -O check -- "$destination" >/dev/null 2>&1; then
+    warn "$destination" "SSH master is no longer available"
+    return 1
+  fi
 }
 
 # Never make a fresh connection after losing a socket.
@@ -1562,19 +1597,17 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 ssh_preflight_failed=no
+SYNC_HOSTS=()
 for host in "${TARGETS[@]}"; do
-  if is_local_host "$host"; then
-    open_ssh_master localhost root@localhost no || ssh_preflight_failed=yes
-  else
-    open_ssh_master "$host" "$host" yes || ssh_preflight_failed=yes
-    open_ssh_master "$host" "root@$host" no || ssh_preflight_failed=yes
-  fi
+  prepare_sync_host "$host" || ssh_preflight_failed=yes
 done
 
-for destination in "${!SSH_MASTER_SOCKETS[@]}"; do
-  if ! ssh -S "${SSH_MASTER_SOCKETS[$destination]}" -O check -- "$destination" >/dev/null 2>&1; then
-    warn "$destination" "SSH master is no longer available"
-    ssh_preflight_failed=yes
+for host in "${SYNC_HOSTS[@]}"; do
+  if is_local_host "$host"; then
+    check_ssh_master root@localhost || ssh_preflight_failed=yes
+  else
+    check_ssh_master "$host" || ssh_preflight_failed=yes
+    check_ssh_master "root@$host" || ssh_preflight_failed=yes
   fi
 done
 
@@ -1587,7 +1620,7 @@ sync_local_knowledge_to_repo
 
 FAILED_HOSTS=()
 
-for host in "${TARGETS[@]}"; do
+for host in "${SYNC_HOSTS[@]}"; do
   if is_local_host "$host"; then
     ruser="$(id -un)"
     rhome="$SRC_HOME"
