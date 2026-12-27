@@ -799,7 +799,25 @@ EOF
       cp -p --no-clobber /etc/iserv/client-cert/config /etc/iserv/cert/config
     fi
 
-    # 8. Exim4 smarthost TLS configuration
+    # 8. Mail aliases and Exim4 smarthost TLS configuration
+    iserv_exim=no
+    if [ \"\$(dpkg-query -W -f='\${Status}' iserv-server-exim-base 2>/dev/null)\" = 'install ok installed' ]; then
+      iserv_exim=yes
+      # Let IServ route root mail instead of forwarding it to these users.
+      if [ -f /etc/aliases ]; then
+        perl -i -pe '
+          if (/^(root:[[:blank:]]*)(.*)/) {
+            my (\$prefix, \$value) = (\$1, \$2);
+            my @recipients = split /[[:blank:]]*,[[:blank:]]*/, \$value;
+            my @remaining = grep { !/^felix(?:[.]jacobi(?:\@iserv[.]eu)?)?[[:blank:]]*\$/ } @recipients;
+            if (@remaining != @recipients) {
+              \$_ = @remaining ? \$prefix . join(q{, }, @remaining) . qq{\n} : q{};
+            }
+          }
+        ' /etc/aliases
+      fi
+    fi
+
     if [ -f /etc/exim4/conf.d/transport/30_exim4-config_remote_smtp_smarthost ]; then
       if ! grep -q 'group = ssl-cert' /etc/exim4/conf.d/transport/30_exim4-config_remote_smtp_smarthost; then
         sed -i '/tls_privatekey = REMOTE_SMTP_SMARTHOST_PRIVATEKEY/a group = ssl-cert' /etc/exim4/conf.d/transport/30_exim4-config_remote_smtp_smarthost
@@ -815,8 +833,10 @@ EOF
         sed -i \"s/^dc_smarthost=.*/dc_smarthost='\\\"relay1.iserv.eu::587 : relay2.iserv.eu::587 : relay3.iserv.eu::587 : relay1.iserv.eu::25 : relay2.iserv.eu::25 : relay3.iserv.eu::25 : relay1.iserv.eu::80 : relay2.iserv.eu::80 : relay3.iserv.eu::80\\\"'/\" /etc/exim4/update-exim4.conf.conf
         sed -i \"s/^dc_readhost=.*/dc_readhost='workstation.felix.mein-iserv.de'/\" /etc/exim4/update-exim4.conf.conf
         sed -i \"s/^dc_hide_mailname=.*/dc_hide_mailname='true'/\" /etc/exim4/update-exim4.conf.conf
-        sed -i 's/^root:.*/root: felix.jacobi@iserv.eu/' /etc/aliases
-        newaliases 2>/dev/null || true
+        if [ \"\$iserv_exim\" = 'no' ]; then
+          sed -i 's/^root:.*/root: felix.jacobi@iserv.eu/' /etc/aliases
+          newaliases 2>/dev/null || true
+        fi
       else
         cat << 'EOF' > /etc/exim4/conf.d/main/00_local_smarthost_tls
 REMOTE_SMTP_SMARTHOST_TLS_CERTIFICATE = /etc/ssl/certs/iserv-client.crt
