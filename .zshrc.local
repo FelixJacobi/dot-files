@@ -226,27 +226,14 @@ setopt MENU_COMPLETE
 # Restore private-bin precedence after tool environment setup, before login hooks.
 . "$HOME/.shell_path"
 
-# Update dotfiles if running interactively and last update was more than 24 hours ago
-if [ -t 0 ] && ([ ! -f ~/.dot_files_update ] || [ ! -z "$(find ~ -maxdepth 1 -name ".dot_files_update" -mmin +1440)" ])
+# Update dot-files on interactive startup when the last update was over 24 hours ago.
+if [ -t 0 ] && { [ ! -f ~/.dot_files_update ] || [ -n "$(find ~ -maxdepth 1 -name ".dot_files_update" -mmin +1440)" ]; }
 then
-  DOTFILES_DIR=~/git/dot-files
-  if [ -f ~/.dotfiles_dir ]
+  if "${${(%):-%x}:A:h}/bin/update-dot-files"
   then
-    DOTFILES_DIR=$(< ~/.dotfiles_dir)
+    printf '\nRestarting login shell...\n\n'
+    exec -l "${SHELL:-/bin/zsh}"
   fi
-
-  echo "Pulling dot-files from GitHub..." &&
-  git -C "$DOTFILES_DIR" pull -q &&
-  echo "Done!" &&
-  echo "Installing dot-files..." &&
-  cd "$DOTFILES_DIR" &&
-  ./install.sh &&
-  echo "Done!" &&
-  cd - > /dev/null &&
-  touch ~/.dot_files_update &&
-  # Reexec if shell configuration changed
-  echo "\nRestarting login shell...\n" &&
-  exec -l "${SHELL:-/bin/zsh}"
 fi
 
 # Sync engram memories if running interactively in a terminal, engram is installed, and last sync was more than 24 hours ago

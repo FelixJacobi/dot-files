@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+dotfiles_dir="$HOME/git/dot-files"
+if [[ -f "$HOME/.dotfiles_dir" ]]; then
+  dotfiles_dir="$(cat -- "$HOME/.dotfiles_dir")"
+fi
+
+printf 'Pulling dot-files...\n'
+git -C "$dotfiles_dir" pull --quiet --ff-only
+
+printf 'Installing dot-files...\n'
+(cd -- "$dotfiles_dir" && ./install.sh)
+
+phive="$HOME/bin/phive"
+if [[ -x "$phive" ]]; then
+  printf 'Updating Phive...\n'
+  if ! "$phive" self-update; then
+    rm -rf -- "$HOME/.phive/http-cache"
+    "$phive" self-update
+  fi
+  if [[ -f "$HOME/bin/.phive/phars.xml" ]]; then
+    (cd -- "$HOME/bin" && "$phive" update)
+  fi
+fi
+
+touch -- "$HOME/.dot_files_update"
