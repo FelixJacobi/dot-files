@@ -593,24 +593,25 @@ configure_nm_openvpn_resolved() {
 
 configure_office_bridge() {
   local host="$1"
-  is_iserv_office_workstation "$host" || return 0
 
-  log "$host" "Configuring a USB-port-independent Office bridge uplink"
+  log "$host" "Configuring a USB-port-independent Office bridge uplink (if Office Physical exists)"
   # shellcheck disable=SC2016
   run_root "$host" '
     set -eu
-    nmcli connection show "Office Physical" >/dev/null
-    nmcli connection show "Office" >/dev/null
+    if ! nmcli connection show "Office Physical" >/dev/null 2>&1 || ! nmcli connection show "Office" >/dev/null 2>&1; then
+      exit 0
+    fi
 
     link_file=/etc/systemd/network/70-office-uplink.link
     tmp=$(mktemp)
     trap "rm -f -- \"$tmp\"" EXIT
 
-    # This dock provides no permanent MAC to the kernel. Match its USB device instead.
+    # Match any Realtek RTL8153 Gigabit Ethernet dock (e.g. Dell WD19 / Dell USB dock)
+    # regardless of USB port or dock serial (111000001 vs 000002000000).
     cat > "$tmp" <<EOF
 [Match]
 Driver=r8152
-Property=ID_VENDOR_ID=0bda ID_MODEL_ID=8153 ID_SERIAL_SHORT=111000001
+Property=ID_VENDOR_ID=0bda ID_MODEL_ID=8153
 
 [Link]
 Name=office-uplink
@@ -787,8 +788,12 @@ EOF
     cat << 'EOF' > /etc/sysctl.d/arp-ignore.conf
 net.ipv4.conf.all.arp_announce = 1
 net.ipv4.conf.default.arp_announce = 1
+net.ipv4.conf.*.arp_announce = 1
+net.ipv4.conf.lo.arp_announce = 0
 net.ipv4.conf.all.arp_ignore = 1
 net.ipv4.conf.default.arp_ignore = 1
+net.ipv4.conf.*.arp_ignore = 1
+net.ipv4.conf.lo.arp_ignore = 0
 EOF
     echo 'fs.inotify.max_user_watches = 524288' > /etc/sysctl.d/inotify.conf
     sysctl --system >/dev/null 2>&1 || true
