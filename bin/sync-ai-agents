@@ -138,6 +138,9 @@ ssh_opts_for_host() {
   else
     opts+=("-o" "ForwardAgent=no")
   fi
+  if [ -n "${SYNC_AI_AGENTS_SSH_CONTROL_PATH:-}" ]; then
+    opts+=("-o" "ControlMaster=no" "-o" "ControlPath=$SYNC_AI_AGENTS_SSH_CONTROL_PATH" "-o" "ProxyCommand=false")
+  fi
   printf '%s ' "${opts[@]}"
 }
 

@@ -145,16 +145,6 @@ select_best_local_ssh_auth_sock() {
 
 select_best_local_ssh_auth_sock
 
-# Workaround: Close any existing SSH ControlMaster sockets that might hold
-# active RemoteForward rules for S.gpg-agent back to sporty/posh/scary.
-cleanup_ssh_control_masters() {
-#  for s in "$SRC_HOME"/.ssh/master-*; do
-#    [ -e "$s" ] || continue
-#    ssh -S "$s" -O exit dummy 2>/dev/null || rm -f "$s" || true
-#  done
-  true
-}
-
 # Return SSH options for a given target host.
 # Critical workaround: always pass -o ClearAllForwardings=yes when connecting to
 # remote workstations so ~/.ssh/config.local RemoteForward rules do not overwrite
@@ -176,6 +166,38 @@ ssh_opts_for_host() {
   printf '%s ' "${opts[@]}"
 }
 
+# Use short, private socket paths and keep them separate from interactive SSH.
+declare -A SSH_MASTER_SOCKETS=()
+
+open_ssh_master() {
+  local host="$1" destination="$2" need_agent="$3" socket
+  if [[ -v 'SSH_MASTER_SOCKETS[$destination]' ]]; then
+    return 0
+  fi
+  socket="$SSH_MASTER_DIR/${#SSH_MASTER_SOCKETS[@]}"
+  log "$host" "Opening SSH master for $destination"
+  # shellcheck disable=SC2046
+  if ! ssh $(ssh_opts_for_host "$host" "$need_agent") -S "$socket" \
+      -o ControlMaster=yes -o ControlPersist=no -fN -- "$destination"; then
+    warn "$host" "Could not open SSH master for $destination"
+    return 1
+  fi
+  SSH_MASTER_SOCKETS["$destination"]="$socket"
+}
+
+cleanup_ssh_control_masters() {
+  local destination
+  for destination in "${!SSH_MASTER_SOCKETS[@]}"; do
+    ssh -S "${SSH_MASTER_SOCKETS[$destination]}" -O exit -- "$destination" >/dev/null 2>&1 || true
+  done
+  rm -rf -- "$SSH_MASTER_DIR"
+}
+
+ssh_mux_opts() {
+  # OpenSSH normally falls back to a fresh connection after losing a socket.
+  printf '%s ' -o ControlMaster=no -o "ControlPath=${SSH_MASTER_SOCKETS[$1]:-$SSH_MASTER_DIR/missing}" -o ProxyCommand=false
+}
+
 run_user() {
   local host="$1"
   local need_agent="$2"
@@ -184,7 +206,7 @@ run_user() {
     bash -c "$*"
   else
     # shellcheck disable=SC2046,SC2029
-    ssh $(ssh_opts_for_host "$host" "$need_agent") "$host" "$*"
+    ssh $(ssh_mux_opts "$host") -o "ForwardAgent=$need_agent" -- "$host" "$*"
   fi
 }
 
@@ -192,11 +214,11 @@ run_root() {
   local host="$1"
   shift
   if is_local_host "$host"; then
-    # shellcheck disable=SC2029
-    ssh -o ConnectTimeout=8 -o ClearAllForwardings=yes root@localhost "$*"
+    # shellcheck disable=SC2046,SC2029
+    ssh $(ssh_mux_opts root@localhost) -o ForwardAgent=no -- root@localhost "$*"
   else
     # shellcheck disable=SC2046,SC2029
-    ssh $(ssh_opts_for_host "$host" "no") "root@$host" "$*"
+    ssh $(ssh_mux_opts "root@$host") -o ForwardAgent=no -- "root@$host" "$*"
   fi
 }
 
@@ -336,18 +358,6 @@ run_root_with_apt() {
   local command="$2"
   run_root "$host" "$(declare -f workstation_apt_install)
 $command"
-}
-
-check_host_reachable() {
-  local host="$1"
-  if is_local_host "$host"; then
-    return 0
-  fi
-  # shellcheck disable=SC2046
-  if ssh $(ssh_opts_for_host "$host" "no") "$host" "true" >/dev/null 2>&1; then
-    return 0
-  fi
-  return 1
 }
 
 # Workaround: On hosts with ecryptfs-encrypted home directories (like posh),
@@ -646,16 +656,16 @@ configure_workstation_unification() {
   # Sync /usr/local/bin/composer, ~/bin/symfony, and ~/bin/phive everywhere; remove obsolete ~/bin binaries
   if ! is_local_host "$host" && [ -x /usr/local/bin/composer ]; then
     # shellcheck disable=SC2046
-    scp $(ssh_opts_for_host "$host" "no") /usr/local/bin/composer "root@$host:/usr/local/bin/composer" >/dev/null || true
+    scp $(ssh_mux_opts "root@$host") -o ForwardAgent=no /usr/local/bin/composer "root@$host:/usr/local/bin/composer" >/dev/null || true
     run_root "$host" "chmod 755 /usr/local/bin/composer" || true
   fi
   if ! is_local_host "$host" && [ -x "$SRC_HOME/bin/symfony" ]; then
     # shellcheck disable=SC2046
-    scp $(ssh_opts_for_host "$host" "no") "$SRC_HOME/bin/symfony" "$host:${rhome}/bin/symfony" >/dev/null || true
+    scp $(ssh_mux_opts "$host") -o ForwardAgent=no "$SRC_HOME/bin/symfony" "$host:${rhome}/bin/symfony" >/dev/null || true
   fi
   if ! is_local_host "$host" && [ -x "$SRC_HOME/bin/phive" ]; then
     # shellcheck disable=SC2046
-    scp $(ssh_opts_for_host "$host" "no") "$SRC_HOME/bin/phive" "$host:${rhome}/bin/phive" >/dev/null || true
+    scp $(ssh_mux_opts "$host") -o ForwardAgent=no "$SRC_HOME/bin/phive" "$host:${rhome}/bin/phive" >/dev/null || true
   fi
   run_user "$host" "yes" "
     if [ -d \"${rhome}/git/dot-files/.git\" ]; then
@@ -1253,7 +1263,7 @@ for meta_path in sorted(glob.glob(os.path.join(ext_dir, "*/metadata.json"))):
 PY
   else
     local ssh_cmd
-    ssh_cmd="ssh $(ssh_opts_for_host "$host" "no")"
+    ssh_cmd="ssh $(ssh_mux_opts "$host") -o ForwardAgent=no"
     run_user "$host" "no" "mkdir -p \"${rhome}/.local/share/gnome-shell/extensions\""
     rsync -az --info=progress2 --delete -e "$ssh_cmd" \
       "$SRC_HOME/.local/share/gnome-shell/extensions/" \
@@ -1263,7 +1273,7 @@ PY
     tmp_dconf="$(mktemp)"
     dconf dump /org/gnome/shell/ > "$tmp_dconf"
     # shellcheck disable=SC2046
-    scp $(ssh_opts_for_host "$host" "no") "$tmp_dconf" "$host:/tmp/gnome-shell.dconf" >/dev/null
+    scp $(ssh_mux_opts "$host") -o ForwardAgent=no "$tmp_dconf" "$host:/tmp/gnome-shell.dconf" >/dev/null
     rm -f "$tmp_dconf"
     run_user "$host" "no" "dbus-run-session -- dconf load /org/gnome/shell/ < /tmp/gnome-shell.dconf && rm -f /tmp/gnome-shell.dconf"
   fi
@@ -1330,7 +1340,7 @@ PY
 
   if ! is_local_host "$host"; then
     # shellcheck disable=SC2046
-    scp $(ssh_opts_for_host "$host" "no") "$tmp_brewfile" "$host:/tmp/Brewfile.sync" >/dev/null
+    scp $(ssh_mux_opts "$host") -o ForwardAgent=no "$tmp_brewfile" "$host:/tmp/Brewfile.sync" >/dev/null
   else
     cp -a "$tmp_brewfile" /tmp/Brewfile.sync
   fi
@@ -1527,25 +1537,46 @@ configure_ai_agents_and_multi_auth() {
     return 0
   fi
   if [ -x "$SRC_HOME/bin/sync-ai-agents" ]; then
-    "$SRC_HOME/bin/sync-ai-agents" "$host"
+    SYNC_AI_AGENTS_SSH_CONTROL_PATH="${SSH_MASTER_SOCKETS[$host]}" "$SRC_HOME/bin/sync-ai-agents" "$host"
   fi
 }
 
 # ==============================================================================
 # Main Execution Loop
 # ==============================================================================
-cleanup_ssh_control_masters
+SSH_MASTER_DIR="$(mktemp -d /tmp/sync-workstations-ssh.XXXXXXXX)"
+trap cleanup_ssh_control_masters EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+ssh_preflight_failed=no
+for host in "${TARGETS[@]}"; do
+  if is_local_host "$host"; then
+    open_ssh_master localhost root@localhost no || ssh_preflight_failed=yes
+  else
+    open_ssh_master "$host" "$host" yes || ssh_preflight_failed=yes
+    open_ssh_master "$host" "root@$host" no || ssh_preflight_failed=yes
+  fi
+done
+
+for destination in "${!SSH_MASTER_SOCKETS[@]}"; do
+  if ! ssh -S "${SSH_MASTER_SOCKETS[$destination]}" -O check -- "$destination" >/dev/null 2>&1; then
+    warn "$destination" "SSH master is no longer available"
+    ssh_preflight_failed=yes
+  fi
+done
+
+if [ "$ssh_preflight_failed" = yes ]; then
+  warn "SUMMARY" "SSH preflight failed. Synchronization did not start."
+  exit 1
+fi
+
 sync_local_knowledge_to_repo
 
 FAILED_HOSTS=()
 
 for host in "${TARGETS[@]}"; do
-  if ! check_host_reachable "$host"; then
-    warn "$host" "Host is currently unreachable via SSH; skipping (re-run ~/bin/sync-workstations $host when online)."
-    FAILED_HOSTS+=("$host")
-    continue
-  fi
-
   if is_local_host "$host"; then
     ruser="$(id -un)"
     rhome="$SRC_HOME"
@@ -1582,7 +1613,7 @@ for host in "${TARGETS[@]}"; do
 done
 
 if [ "${#FAILED_HOSTS[@]}" -gt 0 ]; then
-  warn "SUMMARY" "Unreachable or locked hosts skipped: ${FAILED_HOSTS[*]}"
+  warn "SUMMARY" "Hosts with locked home directories skipped: ${FAILED_HOSTS[*]}"
   exit 1
 fi
 
