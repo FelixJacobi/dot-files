@@ -22,14 +22,15 @@ printf 'Installing dot-files...\n'
 (cd -- "$dotfiles_dir" && ./install.sh)
 
 phive="$HOME/bin/phive"
+phive_auth="$dotfiles_dir/bin/phive-with-gh-auth"
 if [[ -x "$phive" ]]; then
   printf 'Updating Phive...\n'
-  if ! "$phive" self-update; then
+  if ! "$phive_auth" "$phive" self-update; then
     rm -rf -- "$HOME/.phive/http-cache"
-    "$phive" self-update
+    "$phive_auth" "$phive" self-update
   fi
   if [[ -f "$HOME/bin/.phive/phars.xml" ]]; then
-    (cd -- "$HOME/bin" && "$phive" update)
+    (cd -- "$HOME/bin" && "$phive_auth" "$phive" update)
   fi
 fi
 

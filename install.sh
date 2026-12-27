@@ -168,7 +168,8 @@ fi
 
 if command -v phive &> /dev/null
 then
-  (cd ~/bin; phive install) || true
+  phive_auth="$PWD/bin/phive-with-gh-auth"
+  (cd ~/bin && "$phive_auth" phive install) || true
 fi
 
 if ! [ -d ~/git/ssh_config ]

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set +x
+
+if [[ -z "${GITHUB_AUTH_TOKEN:-}" ]] && command -v gh >/dev/null 2>&1; then
+  if token="$(gh auth token --hostname github.com 2>/dev/null)" && [[ -n "$token" ]]; then
+    export GITHUB_AUTH_TOKEN="$token"
+  fi
+fi
+
+exec "$@"
