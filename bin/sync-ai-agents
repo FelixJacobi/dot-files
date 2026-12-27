@@ -138,24 +138,28 @@ ssh_opts_for_host() {
   else
     opts+=("-o" "ForwardAgent=no")
   fi
-  if [ -n "${SYNC_AI_AGENTS_SSH_CONTROL_PATH:-}" ]; then
-    opts+=("-o" "ControlMaster=no" "-o" "ControlPath=$SYNC_AI_AGENTS_SSH_CONTROL_PATH" "-o" "ProxyCommand=false")
-  fi
   printf '%s ' "${opts[@]}"
 }
 
-run_user() {
-  local host="$1"
-  local need_agent="$2"
+sync_ssh() {
+  local host="$1" need_agent="$2"
+  local mux_options=()
   shift 2
+  if [ -n "${SYNC_AI_AGENTS_SSH_CONTROL_PATH:-}" ]; then
+    mux_options=(-o ControlMaster=no -o ProxyCommand=false -S "$SYNC_AI_AGENTS_SSH_CONTROL_PATH")
+  fi
   # shellcheck disable=SC2046,SC2029
-  ssh $(ssh_opts_for_host "$host" "$need_agent") "$host" "$*"
+  ssh $(ssh_opts_for_host "$host" "$need_agent") "${mux_options[@]}" "$host" "$@"
+}
+
+run_user() {
+  local host="$1" need_agent="$2"
+  shift 2
+  sync_ssh "$host" "$need_agent" "$*"
 }
 
 check_host_reachable() {
-  local host="$1"
-  # shellcheck disable=SC2046
-  ssh $(ssh_opts_for_host "$host" "no") "$host" "true" >/dev/null 2>&1
+  sync_ssh "$1" no true >/dev/null 2>&1
 }
 
 # 1. Capture any uncaptured local knowledge into ~/git/stuff/knowledge-base-plugin
@@ -231,6 +235,10 @@ for host in "${TARGETS[@]}"; do
 
   rhome="$(run_user "$host" "no" "printf '%s' \"\$HOME\"")"
   ssh_cmd="ssh $(ssh_opts_for_host "$host" "no")"
+  if [ -n "${SYNC_AI_AGENTS_SSH_CONTROL_PATH:-}" ]; then
+    socket="$SYNC_AI_AGENTS_SSH_CONTROL_PATH"
+    ssh_cmd+=" -o ControlMaster=no -o ProxyCommand=false -S '${socket//\'/\'\'}'"
+  fi
 
   log "$host" "Preparing AI agent, MCP, marketplace, and knowledge base directories in $rhome"
   run_user "$host" "no" "mkdir -p \

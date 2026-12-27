@@ -193,9 +193,18 @@ cleanup_ssh_control_masters() {
   rm -rf -- "$SSH_MASTER_DIR"
 }
 
-ssh_mux_opts() {
-  # OpenSSH normally falls back to a fresh connection after losing a socket.
-  printf '%s ' -o ControlMaster=no -o "ControlPath=${SSH_MASTER_SOCKETS[$1]:-$SSH_MASTER_DIR/missing}" -o ProxyCommand=false
+# Never make a fresh connection after losing a socket.
+SSH_MUX_OPTIONS=(-o ControlMaster=no -o ProxyCommand=false)
+
+ssh_master_socket() {
+  printf '%s' "${SSH_MASTER_SOCKETS[$1]:-$SSH_MASTER_DIR/missing}"
+}
+
+scp_via_master() {
+  local socket
+  socket="$(ssh_master_socket "$1")"
+  shift
+  scp "${SSH_MUX_OPTIONS[@]}" -o ForwardAgent=no -o "ControlPath=\"$socket\"" "$@"
 }
 
 run_user() {
@@ -205,8 +214,8 @@ run_user() {
   if is_local_host "$host"; then
     bash -c "$*"
   else
-    # shellcheck disable=SC2046,SC2029
-    ssh $(ssh_mux_opts "$host") -o "ForwardAgent=$need_agent" -- "$host" "$*"
+    # shellcheck disable=SC2029
+    ssh "${SSH_MUX_OPTIONS[@]}" -S "$(ssh_master_socket "$host")" -o "ForwardAgent=$need_agent" -- "$host" "$*"
   fi
 }
 
@@ -214,11 +223,11 @@ run_root() {
   local host="$1"
   shift
   if is_local_host "$host"; then
-    # shellcheck disable=SC2046,SC2029
-    ssh $(ssh_mux_opts root@localhost) -o ForwardAgent=no -- root@localhost "$*"
+    # shellcheck disable=SC2029
+    ssh "${SSH_MUX_OPTIONS[@]}" -S "$(ssh_master_socket "root@localhost")" -o ForwardAgent=no -- root@localhost "$*"
   else
-    # shellcheck disable=SC2046,SC2029
-    ssh $(ssh_mux_opts "root@$host") -o ForwardAgent=no -- "root@$host" "$*"
+    # shellcheck disable=SC2029
+    ssh "${SSH_MUX_OPTIONS[@]}" -S "$(ssh_master_socket "root@$host")" -o ForwardAgent=no -- "root@$host" "$*"
   fi
 }
 
@@ -655,17 +664,14 @@ configure_workstation_unification() {
 
   # Sync /usr/local/bin/composer, ~/bin/symfony, and ~/bin/phive everywhere; remove obsolete ~/bin binaries
   if ! is_local_host "$host" && [ -x /usr/local/bin/composer ]; then
-    # shellcheck disable=SC2046
-    scp $(ssh_mux_opts "root@$host") -o ForwardAgent=no /usr/local/bin/composer "root@$host:/usr/local/bin/composer" >/dev/null || true
+    scp_via_master "root@$host" /usr/local/bin/composer "root@$host:/usr/local/bin/composer" >/dev/null || true
     run_root "$host" "chmod 755 /usr/local/bin/composer" || true
   fi
   if ! is_local_host "$host" && [ -x "$SRC_HOME/bin/symfony" ]; then
-    # shellcheck disable=SC2046
-    scp $(ssh_mux_opts "$host") -o ForwardAgent=no "$SRC_HOME/bin/symfony" "$host:${rhome}/bin/symfony" >/dev/null || true
+    scp_via_master "$host" "$SRC_HOME/bin/symfony" "$host:${rhome}/bin/symfony" >/dev/null || true
   fi
   if ! is_local_host "$host" && [ -x "$SRC_HOME/bin/phive" ]; then
-    # shellcheck disable=SC2046
-    scp $(ssh_mux_opts "$host") -o ForwardAgent=no "$SRC_HOME/bin/phive" "$host:${rhome}/bin/phive" >/dev/null || true
+    scp_via_master "$host" "$SRC_HOME/bin/phive" "$host:${rhome}/bin/phive" >/dev/null || true
   fi
   run_user "$host" "yes" "
     if [ -d \"${rhome}/git/dot-files/.git\" ]; then
@@ -1262,8 +1268,9 @@ for meta_path in sorted(glob.glob(os.path.join(ext_dir, "*/metadata.json"))):
         pass
 PY
   else
-    local ssh_cmd
-    ssh_cmd="ssh $(ssh_mux_opts "$host") -o ForwardAgent=no"
+    local ssh_cmd socket
+    socket="$(ssh_master_socket "$host")"
+    ssh_cmd="ssh ${SSH_MUX_OPTIONS[*]} -o ForwardAgent=no -S '${socket//\'/\'\'}'"
     run_user "$host" "no" "mkdir -p \"${rhome}/.local/share/gnome-shell/extensions\""
     rsync -az --info=progress2 --delete -e "$ssh_cmd" \
       "$SRC_HOME/.local/share/gnome-shell/extensions/" \
@@ -1272,8 +1279,7 @@ PY
     local tmp_dconf
     tmp_dconf="$(mktemp)"
     dconf dump /org/gnome/shell/ > "$tmp_dconf"
-    # shellcheck disable=SC2046
-    scp $(ssh_mux_opts "$host") -o ForwardAgent=no "$tmp_dconf" "$host:/tmp/gnome-shell.dconf" >/dev/null
+    scp_via_master "$host" "$tmp_dconf" "$host:/tmp/gnome-shell.dconf" >/dev/null
     rm -f "$tmp_dconf"
     run_user "$host" "no" "dbus-run-session -- dconf load /org/gnome/shell/ < /tmp/gnome-shell.dconf && rm -f /tmp/gnome-shell.dconf"
   fi
@@ -1339,8 +1345,7 @@ with open(path, "w") as f:
 PY
 
   if ! is_local_host "$host"; then
-    # shellcheck disable=SC2046
-    scp $(ssh_mux_opts "$host") -o ForwardAgent=no "$tmp_brewfile" "$host:/tmp/Brewfile.sync" >/dev/null
+    scp_via_master "$host" "$tmp_brewfile" "$host:/tmp/Brewfile.sync" >/dev/null
   else
     cp -a "$tmp_brewfile" /tmp/Brewfile.sync
   fi
@@ -1544,7 +1549,13 @@ configure_ai_agents_and_multi_auth() {
 # ==============================================================================
 # Main Execution Loop
 # ==============================================================================
-SSH_MASTER_DIR="$(mktemp -d /tmp/sync-workstations-ssh.XXXXXXXX)"
+# Match ssh_config's runtime-directory preference and ~/.ssh fallback.
+ssh_socket_parent="$SRC_HOME/.ssh"
+if [[ -n ${XDG_RUNTIME_DIR:-} && -d $XDG_RUNTIME_DIR ]]; then
+  ssh_socket_parent="$XDG_RUNTIME_DIR"
+fi
+mkdir -p -m 700 -- "$ssh_socket_parent"
+SSH_MASTER_DIR="$(mktemp -d "$ssh_socket_parent/sync-ssh.XXXXXXXX")"
 trap cleanup_ssh_control_masters EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
