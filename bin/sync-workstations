@@ -58,8 +58,9 @@
 #   If no hosts are given, runs on:
 #     $SYNC_WORKSTATION_ARBEIT_HOST (default: arbeit.jacobi-bs.de)
 #     $SYNC_WORKSTATION_POSH_HOST   (default: posh-wlan.jacobi-bs.de)
-#     $SYNC_WORKSTATION_SPORTY_HOST (default: sporty-wlan.jacobi-bs.de, LAN fallback)
+#     $SYNC_WORKSTATION_SPORTY_HOST (default: sporty-wlan.jacobi-bs.de)
 #     $SYNC_WORKSTATION_SCARY_HOST  (default: scary.jacobi-bs.de)
+#   Try the configured workstation aliases when the preferred name fails.
 # ==============================================================================
 
 set -euo pipefail
@@ -101,8 +102,12 @@ is_local_host() {
   if [ "$host" = "localhost" ] || [ "$host" = "$LOCAL_FQDN" ] || [ "$host" = "$LOCAL_SHORT" ] || [ "$h_short" = "$l_short" ]; then
     return 0
   fi
-  if [ "$l_short" = "felix" ] && { [ "$host" = "$SYNC_WORKSTATION_ARBEIT_HOST" ] || [ "$host" = "felix.iserv.iserv.eu" ] || [ "$host" = "workstation.felix.mein-iserv.de" ] || [ "$host" = "arbeit" ]; }; then
-    return 0
+  if [ "$l_short" = "felix" ]; then
+    case "$host" in
+      "$SYNC_WORKSTATION_ARBEIT_HOST"|arbeit.jacobi-bs.de|felix.iserv.iserv.eu|workstation.felix.mein-iserv.de|arbeit)
+        return 0
+        ;;
+    esac
   fi
   return 1
 }
@@ -110,7 +115,7 @@ is_local_host() {
 is_iserv_office_workstation() {
   local host="$1"
   case "$host" in
-    "$SYNC_WORKSTATION_ARBEIT_HOST"|felix.iserv.iserv.eu|workstation.felix.mein-iserv.de|felix|arbeit)
+    "$SYNC_WORKSTATION_ARBEIT_HOST"|arbeit.jacobi-bs.de|felix.iserv.iserv.eu|workstation.felix.mein-iserv.de|felix|arbeit)
       return 0
       ;;
     localhost)
@@ -154,8 +159,8 @@ ssh_opts_for_host() {
   local need_agent="${2:-no}"
   local opts=("-o" "ConnectTimeout=8" "-o" "ClearAllForwardings=yes")
   case "$host" in
-    sporty.jacobi-bs.de)
-      # The LAN name can also be reached over IPv6.
+    posh.jacobi-bs.de|posh-dock.jacobi-bs.de|sporty.jacobi-bs.de)
+      # Let OpenSSH choose the address family for LAN connections.
       ;;
     "$SYNC_WORKSTATION_POSH_HOST"|"$SYNC_WORKSTATION_SPORTY_HOST"|posh*|sporty*)
       opts=("-4" "${opts[@]}")
@@ -198,7 +203,7 @@ cleanup_ssh_control_masters() {
 
 prepare_sync_host() {
   local host="$1" candidate
-  local candidates=("$host")
+  local alternatives=() candidates=("$host")
   if is_local_host "$host"; then
     open_ssh_master localhost root@localhost no || return 1
     SYNC_HOSTS+=("$host")
@@ -206,9 +211,25 @@ prepare_sync_host() {
   fi
 
   case "$host" in
-    sporty.jacobi-bs.de) candidates+=(sporty-wlan.jacobi-bs.de) ;;
-    sporty-wlan.jacobi-bs.de) candidates+=(sporty.jacobi-bs.de) ;;
+    "$SYNC_WORKSTATION_ARBEIT_HOST"|arbeit.jacobi-bs.de|felix.iserv.iserv.eu|workstation.felix.mein-iserv.de|felix|arbeit)
+      alternatives=(arbeit.jacobi-bs.de felix.iserv.iserv.eu)
+      ;;
+    "$SYNC_WORKSTATION_POSH_HOST"|posh.jacobi-bs.de|posh-wlan.jacobi-bs.de|posh-dock.jacobi-bs.de)
+      alternatives=(posh.jacobi-bs.de posh-wlan.jacobi-bs.de posh-dock.jacobi-bs.de)
+      ;;
+    "$SYNC_WORKSTATION_SPORTY_HOST"|sporty.jacobi-bs.de|sporty-wlan.jacobi-bs.de)
+      alternatives=(sporty.jacobi-bs.de sporty-wlan.jacobi-bs.de)
+      ;;
+    "$SYNC_WORKSTATION_SCARY_HOST"|scary.jacobi-bs.de|scary-wlan.jacobi-bs.de)
+      alternatives=(scary.jacobi-bs.de scary-wlan.jacobi-bs.de)
+      ;;
   esac
+
+  for candidate in "${alternatives[@]}"; do
+    if [ "$candidate" != "$host" ]; then
+      candidates+=("$candidate")
+    fi
+  done
 
   for candidate in "${candidates[@]}"; do
     if open_ssh_master "$candidate" "$candidate" yes &&
