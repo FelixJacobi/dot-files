@@ -1,8 +1,22 @@
 # Zsh uses HOST, but the VTE prompt hook reads HOSTNAME.
 : "${HOSTNAME:=${HOST:-localhost}}"
 
+# Root uses reviewed copies of Homebrew completions installed by root.
+if (( EUID == 0 )); then
+  path=( "${(@)path:#/home/linuxbrew/.linuxbrew/*}" )
+  path=( "${(@)path:#/opt/homebrew/*}" )
+  fpath=( "${(@)fpath:#/home/linuxbrew/.linuxbrew/*}" )
+  fpath=( "${(@)fpath:#/opt/homebrew/*}" )
+  if [[ -d /usr/local/share/zsh/homebrew-completions ]]; then
+    fpath=( /usr/local/share/zsh/homebrew-completions "${fpath[@]}" )
+    # IServ may have run compinit before sourcing this file.
+    autoload -Uz compinit
+    compinit -D
+  fi
+fi
+
 # We're on macOS with Homebrew
-if [[ $OSTYPE == darwin* ]] && command -v brew &> /dev/null
+if (( EUID != 0 )) && [[ $OSTYPE == darwin* ]] && command -v brew &> /dev/null
 then
   HB_PREFIX="$(brew --prefix)"
   for BREWGNU in "$HB_PREFIX"/opt/*/libexec/gnubin "$HB_PREFIX/opt/gnu-getopt/bin" /usr/local/sbin /usr/local/bin
@@ -23,7 +37,7 @@ then
 fi
 
 # We're on Linux with Homebrew
-if [ -e "/home/linuxbrew/.linuxbrew/bin/brew" ]
+if (( EUID != 0 )) && [ -e "/home/linuxbrew/.linuxbrew/bin/brew" ]
 then
   eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
 
@@ -38,7 +52,7 @@ then
   export PATH
 fi
 
-if command -v brew &> /dev/null
+if (( EUID != 0 )) && command -v brew &> /dev/null
 then
   if [ -e "$(brew --prefix)/share/zsh/site-functions" ]
   then
@@ -182,7 +196,7 @@ claude() {
   _ai_run_home claude "$@"
 }
 
-if command -v brew &> /dev/null
+if (( EUID != 0 )) && command -v brew &> /dev/null
 then 
   HB_CNF_HANDLER="$(brew --repository)/Library/Taps/homebrew/homebrew-command-not-found/handler.sh"
   if [ -f "$HB_CNF_HANDLER" ]

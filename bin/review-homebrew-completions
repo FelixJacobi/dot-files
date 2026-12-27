@@ -1,0 +1,133 @@
+#!/usr/bin/python3
+"""Review and explicitly approve a snapshot of Homebrew Zsh completions."""
+
+import argparse
+import difflib
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import tempfile
+
+
+BREW_PREFIX = Path("/home/linuxbrew/.linuxbrew")
+SOURCE = BREW_PREFIX / "share/zsh/site-functions"
+DESTINATION = Path("/usr/local/share/zsh/homebrew-completions")
+COMPLETION_NAME = re.compile(r"_[a-zA-Z0-9][a-zA-Z0-9_.+-]*")
+
+
+def check_root_path(path):
+    for directory in [path, *path.parents]:
+        info = directory.lstat()
+        if info.st_uid != 0 or info.st_mode & 0o022 or not stat.S_ISDIR(info.st_mode):
+            raise SystemExit(f"Unsafe destination directory: {directory}")
+
+
+def list_completions(directory):
+    return sorted(path for path in directory.iterdir() if COMPLETION_NAME.fullmatch(path.name))
+
+
+def read_source(directory, uid):
+    if uid == 0:
+        raise SystemExit("Expected a user-owned Homebrew installation")
+    return {
+        path.name: subprocess.check_output(
+            ["/usr/bin/setpriv", "--reuid", str(uid), "--regid", str(directory.stat().st_gid),
+             "--clear-groups", "/usr/bin/cat", "--", str(path)]
+        )
+        for path in list_completions(SOURCE)
+    }
+
+
+def read_installed():
+    if not os.path.lexists(DESTINATION):
+        return {}
+    check_root_path(DESTINATION)
+    installed = {}
+    for path in list_completions(DESTINATION):
+        info = path.lstat()
+        if info.st_uid != 0 or info.st_mode & 0o022 or not stat.S_ISREG(info.st_mode):
+            raise SystemExit(f"Unsafe installed completion: {path}")
+        installed[path.name] = path.read_bytes()
+    return installed
+
+
+def snapshot_id(installed, candidate):
+    manifests = [
+        {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+        for files in (installed, candidate)
+    ]
+    return hashlib.sha256(json.dumps(manifests, sort_keys=True).encode()).hexdigest()
+
+
+def review_lines(data):
+    # Escape control characters so candidate files cannot manipulate the terminal.
+    return [
+        "".join(
+            char if (char.isprintable() and char != "\\") or char == "\t" else ascii(char)[1:-1]
+            for char in line
+        )
+        for line in data.decode("utf-8", errors="surrogateescape").split("\n")
+    ]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--approve", metavar="REVIEW_ID",
+                        help="install the exact source and destination snapshots from this review")
+    args = parser.parse_args()
+    if os.geteuid() != 0:
+        parser.error("run as root")
+
+    check_root_path(DESTINATION.parent)
+    directory_fd = os.open(DESTINATION.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory_fd, fcntl.LOCK_EX)
+        installed = read_installed()
+        candidate = read_source(BREW_PREFIX, BREW_PREFIX.stat().st_uid)
+        if not candidate:
+            raise SystemExit(f"No completions found in {SOURCE}")
+        review_id = snapshot_id(installed, candidate)
+        changed = sorted(name for name in installed.keys() | candidate.keys()
+                         if installed.get(name) != candidate.get(name))
+
+        if args.approve is None:
+            for name in changed:
+                for line in difflib.unified_diff(
+                    review_lines(installed[name]) if name in installed else [],
+                    review_lines(candidate[name]) if name in candidate else [],
+                    fromfile=f"installed/{name}" if name in installed else "/dev/null",
+                    tofile=f"homebrew/{name}" if name in candidate else "/dev/null",
+                    lineterm="",
+                ):
+                    print(line)
+            print(f"Review ID: {review_id}")
+            print(f"Changed completions: {len(changed)}")
+            return
+
+        if args.approve != review_id:
+            raise SystemExit("The snapshots changed. Generate and review a new diff.")
+        if changed:
+            with tempfile.TemporaryDirectory(dir=DESTINATION.parent) as stage:
+                for name in changed:
+                    if name in candidate:
+                        path = Path(stage, name)
+                        path.write_bytes(candidate[name])
+                        path.chmod(0o644)
+                DESTINATION.mkdir(mode=0o755, exist_ok=True)
+                for name in changed:
+                    if name in candidate:
+                        Path(stage, name).replace(DESTINATION / name)
+                    else:
+                        (DESTINATION / name).unlink()
+        print(f"Installed changes for {len(changed)} completions.")
+    finally:
+        os.close(directory_fd)
+
+
+if __name__ == "__main__":
+    main()
