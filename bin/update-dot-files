@@ -6,8 +6,17 @@ if [[ -f "$HOME/.dotfiles_dir" ]]; then
   dotfiles_dir="$(cat -- "$HOME/.dotfiles_dir")"
 fi
 
+branch="$(git -C "$dotfiles_dir" symbolic-ref HEAD)"
+upstream="$(git -C "$dotfiles_dir" for-each-ref \
+  --format='%(upstream:remotename) %(upstream:remoteref)' "$branch")"
+read -r remote remote_ref <<< "$upstream"
+if [[ -z "$remote" || -z "$remote_ref" ]]; then
+  printf 'No upstream configured for %s in %s\n' "$branch" "$dotfiles_dir" >&2
+  exit 1
+fi
+
 printf 'Pulling dot-files...\n'
-git -C "$dotfiles_dir" pull --quiet --ff-only
+git -C "$dotfiles_dir" pull --quiet --ff-only -- "$remote" "$remote_ref"
 
 printf 'Installing dot-files...\n'
 (cd -- "$dotfiles_dir" && ./install.sh)
