@@ -226,8 +226,11 @@ setopt MENU_COMPLETE
 # Restore private-bin precedence after tool environment setup, before login hooks.
 . "$HOME/.shell_path"
 
-# Update dot-files on interactive startup when the last update was over 24 hours ago.
-if [ -t 0 ] && { [ ! -f ~/.dot_files_update ] || [ -n "$(find ~ -maxdepth 1 -name ".dot_files_update" -mmin +1440)" ]; }
+# Retry failed automatic updates at most once per day. Manual updates can still run at any time.
+if [[ -o interactive && -t 0 ]] &&
+   [[ ! -f ~/.dot_files_update || -n "$(find ~ -maxdepth 1 -name .dot_files_update -mmin +1440)" ]] &&
+   [[ ! -f ~/.dot_files_update_attempt || -n "$(find ~ -maxdepth 1 -name .dot_files_update_attempt -mmin +1440)" ]] &&
+   touch -- ~/.dot_files_update_attempt
 then
   if "${${(%):-%x}:A:h}/bin/update-dot-files"
   then

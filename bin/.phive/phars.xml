@@ -2,10 +2,10 @@
 <phive xmlns="https://phar.io/phive">
   <phar name="phpab" version="^1.29.4" installed="1.29.4" location="./tools/phpab" copy="false"/>
   <phar name="phpstan" version="^1.0" installed="1.12.34" location="phpstan" copy="false"/>
-  <phar name="psalm" version="^4.7.1" installed="4.30.0" location="psalm" copy="false"/>
-  <phar name="php-cs-fixer" version="^3.0.0" installed="3.93.0" location="php-cs-fixer" copy="false"/>
-  <phar name="phpcs" version="^3.6.0" installed="3.7.2" location="phpcs" copy="false"/>
-  <phar name="phpcbf" version="^3.6.0" installed="3.7.2" location="phpcbf" copy="false"/>
-  <phar name="phpmd" version="^2.9.1" installed="2.13.0" location="phpmd" copy="false"/>
-  <phar name="humbug/box" version="^4.3.8" installed="4.3.8" location="box" copy="false"/>
+  <phar name="psalm" version="^6.0" installed="6.24.0" location="psalm" copy="false"/>
+  <phar name="php-cs-fixer" version="^3.0.0" installed="3.95.33" location="php-cs-fixer" copy="false"/>
+  <phar name="phpcs" version="^3.6.0" installed="3.13.6" location="phpcs" copy="false"/>
+  <phar name="phpcbf" version="^3.6.0" installed="3.13.6" location="phpcbf" copy="false"/>
+  <phar name="phpmd" version="^2.9.1" installed="2.15.0" location="phpmd" copy="false"/>
+  <phar name="humbug/box" version="^4.3.8" installed="4.7.1" location="box" copy="false"/>
 </phive>
