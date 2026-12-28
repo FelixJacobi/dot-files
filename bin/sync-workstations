@@ -511,6 +511,7 @@ configure_i915_grub() {
 #     display servers, gdm, systemd, sshd, and dbus-daemon.
 #   - Excludes GNOME Terminal, Claude Desktop, ChatGPT, Codex, agy and Claude Code
 #     from earlyoom victim selection when --ignore is supported.
+#   - Leaves earlyoom configuration to IConf when iserv-server-earlyoom is installed.
 # ------------------------------------------------------------------------------
 configure_memory_oom_mitigation() {
   local host="$1"
@@ -558,6 +559,9 @@ configure_memory_oom_mitigation() {
     while fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock >/dev/null 2>&1; do
       sleep 2
     done
+    if dpkg -l iserv-server-earlyoom 2>/dev/null | grep -q "^ii"; then
+      exit 0
+    fi
     if ! dpkg -l earlyoom 2>/dev/null | grep -q "^ii"; then
       workstation_apt_install -y -qq earlyoom
     fi
