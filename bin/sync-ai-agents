@@ -217,9 +217,10 @@ if ! "$SCRIPT_DIR/setup-claude-ai" --desktop-only; then
   FAILED_HOSTS+=("$LOCAL_FQDN")
 fi
 
-# Register the Projectdashboard search endpoint before syncing Antigravity's MCP config.
+# Register shared HTTP servers before syncing Antigravity's MCP config.
 if command -v agy >/dev/null 2>&1; then
   agy mcp add --type http iserv-code-search https://devmgmt.iserv.eu/iserv/projectdashboard/mcp
+  agy mcp add --type http atlassian https://mcp.atlassian.com/v2/mcp
 fi
 
 for host in "${TARGETS[@]}"; do
