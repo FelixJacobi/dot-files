@@ -509,7 +509,8 @@ configure_i915_grub() {
 #   - Includes the zstd kernel module in initramfs-tools images.
 #   - Installs and enables earlyoom with --avoid protection for gnome-shell,
 #     display servers, gdm, systemd, sshd, and dbus-daemon.
-#   - Excludes Claude Desktop, ChatGPT, Codex, agy and Claude Code from earlyoom victim selection.
+#   - Excludes GNOME Terminal, Claude Desktop, ChatGPT, Codex, agy and Claude Code
+#     from earlyoom victim selection when --ignore is supported.
 # ------------------------------------------------------------------------------
 configure_memory_oom_mitigation() {
   local host="$1"
@@ -563,9 +564,10 @@ configure_memory_oom_mitigation() {
 
     desired_args="EARLYOOM_ARGS=\"-r 3600 --avoid \x27^(gnome-shell|Xwayland|Xorg|gdm.*|systemd.*|sshd|dbus-daemon)$\x27"
     if earlyoom -h 2>&1 | grep -Eq -- "^[[:space:]]*--ignore[[:space:]]"; then
-      desired_args="$desired_args --ignore \x27^(claude-desktop|ChatGPT|codex|agy|claude-code|claude)$\x27"
+      # Linux truncates gnome-terminal-server to gnome-terminal- in /proc/PID/comm.
+      desired_args="$desired_args --ignore \x27^(gnome-terminal-?|claude-desktop|ChatGPT|codex|agy|claude-code|claude)$\x27"
     else
-      printf "%s\n" "WARNING: earlyoom lacks --ignore. Upgrade earlyoom to exempt Claude Desktop, ChatGPT, Codex, agy and Claude Code." >&2
+      printf "%s\n" "WARNING: earlyoom lacks --ignore. Upgrade earlyoom to exempt GNOME Terminal, Claude Desktop, ChatGPT, Codex, agy and Claude Code." >&2
     fi
     desired_args="$desired_args\""
     earlyoom_changed=0
