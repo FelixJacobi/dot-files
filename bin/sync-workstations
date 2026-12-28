@@ -1349,6 +1349,7 @@ PY
 
 # ------------------------------------------------------------------------------
 # Step 8: Homebrew Installation & Brewfile Synchronization
+#   - Include Bitbucket CLI even when it is missing from the source installation.
 #   Workarounds included:
 #   - Wait for any dpkg lock before installing build-essential/procps/curl/file/git.
 #   - Post-process `brew bundle dump` so third-party taps and third-party
@@ -1401,6 +1402,9 @@ for line in lines:
         out.append(s + ", trusted: true\n")
     else:
         out.append(line)
+
+if not any(re.match(r'^\s*brew\s+"(?:homebrew/core/)?bitbucket-cli"\s*(?:,|#|$)', line) for line in lines):
+    out.extend(['\n', 'brew "bitbucket-cli"\n'])
 
 with open(path, "w") as f:
     f.writelines(out)
