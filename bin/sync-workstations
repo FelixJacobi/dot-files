@@ -502,6 +502,29 @@ configure_i915_grub() {
   '
 }
 
+# Disable the generic IServ master repositories on Client v2 workstations.
+configure_iserv_apt_sources() {
+  local host="$1"
+  run_root "$host" 'bash -s' <<'SH'
+    set -e
+    if [ "$(dpkg-query -W -f='${db:Status-Status}' iserv-client-v2 2>/dev/null)" != installed ]; then
+      exit 0
+    fi
+
+    . /etc/os-release
+    sources=/etc/apt/sources.list
+    master="^[[:space:]]*deb[[:space:]]+.*https://(cert[.])?update[.]iserv[.]eu/debian/[[:space:]]+master[[:space:]]+(main|non-free)([[:space:]]|$)"
+    if grep -Eq "$master" "$sources"; then
+      # Keep the distribution-specific replacements enabled before disabling master.
+      grep -Eq "^[[:space:]]*deb[[:space:]]+.*https://update[.]iserv[.]eu/debian/[[:space:]]+${VERSION_CODENAME}-master[[:space:]]+main([[:space:]]|$)" "$sources"
+      grep -Eq "^[[:space:]]*deb[[:space:]]+.*https://cert[.]update[.]iserv[.]eu/debian/[[:space:]]+${VERSION_CODENAME}-master[[:space:]]+non-free([[:space:]]|$)" "$sources"
+      sed -Ei "s~($master)~#\\1~" "$sources"
+      iconf save "$sources"
+    fi
+    iconf check "$sources"
+SH
+}
+
 # ------------------------------------------------------------------------------
 # Step 2a: Memory / OOM Mitigation (zswap, earlyoom)
 #   - Enables zswap live (zstd with lz4 fallback, max_pool_percent=25, shrinker)
@@ -1669,6 +1692,7 @@ for host in "${SYNC_HOSTS[@]}"; do
   fix_workstation_sudoers_mode "$host"
   configure_power_settings "$host"
   configure_i915_grub "$host"
+  configure_iserv_apt_sources "$host"
   configure_memory_oom_mitigation "$host"
   configure_office_bridge "$host"
   configure_nm_openvpn_resolved "$host" "$rhome"
