@@ -1020,7 +1020,7 @@ EOF
     echo '{\"bip\": \"198.18.0.1/24\"}' > /etc/docker/daemon.json
     NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get remove -y docker-buildx docker-compose docker.io docker-cli containerd runc 2>/dev/null || true
     workstation_apt_install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin docker-ce-rootless-extras
-    usermod -aG docker '${ruser}' 2>/dev/null || true
+    gpasswd -a '${ruser}' docker
 
     # 12. Migrate firefox-esr -> firefox & go-passbolt-cli -> haspr, remove duplicate APT ausweisapp2
     NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive apt-get remove -y firefox-esr firefox-esr-l10n-de go-passbolt-cli ausweisapp2 ausweisapp 2>/dev/null || true
