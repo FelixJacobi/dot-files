@@ -45,7 +45,7 @@ get_drop_in()
   # Work PC/VM
   if ! uname -a | grep -q Darwin
   then
-    if ([[ "$(hostname -f)" =~ (|\.)iserv.eu$ ]] || [[ "$(hostname -f)" =~ \.?(mein-iserv\.de|i\.local)$ ]]) &&
+    if ([[ "$(hostname -f)" =~ (^|\.)iserv\.eu$ ]] || [[ "$(hostname -f)" =~ \.?(mein-iserv\.de|i\.local)$ ]]) &&
 	[ -f "./work/$1" ]
     then
       realpath -m "$PWD/work/$1"
